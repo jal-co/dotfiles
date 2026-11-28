@@ -1,8 +1,8 @@
 [dotfiles]
-"~/.config/ghostty" = "ghostty"
+"~/.config/ghostty" = "config/ghostty"
 "~/Library/LaunchAgents/com.jalco.rex-session-pins.plist" = "rex/launchd/com.jalco.rex-session-pins.plist"
 "~/Library/LaunchAgents/com.jalco.rex-link.plist" = "rex/launchd/com.jalco.rex-link.plist"
-"~/.config/zed" = "zed"
+"~/.config/zed" = "config/zed"
 "~/.local/bin/rex" = "/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex"
 
 [bootstrap.packages]

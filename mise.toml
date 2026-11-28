@@ -2,16 +2,16 @@
 dotfiles.relative_symlinks = true
 
 [dotfiles]
-"~/.zshrc" = "zsh/.zshrc"
-"~/.config/git" = "git"
+"~/.zshrc" = "config/zsh/.zshrc"
+"~/.config/git" = "config/git"
 "~/.config/rex/init.lua" = "rex/config/init.lua"
 "~/.config/rex/session-pins.lua" = "rex/plugins/session-pins/session-pins.lua"
 "~/.config/rex/task-overview.lua" = "rex/config/task-overview.lua"
 "~/.config/rex/modules.json" = "rex/config/modules.json"
-"~/.config/eza" = "eza"
-"~/.config/mise" = "mise"
-"~/.config/ponytail" = "ponytail"
-"~/.config/starship.toml" = "starship/starship.toml"
+"~/.config/eza" = "config/eza"
+"~/.config/mise" = "config/mise"
+"~/.config/ponytail" = "config/ponytail"
+"~/.config/starship.toml" = "config/starship/starship.toml"
 "~/.agents" = "agents"
 "~/.local/bin/dotpull" = "bin/dotpull"
 "~/.local/bin/pinned" = "rex/bin/pinned"

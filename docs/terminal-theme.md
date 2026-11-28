@@ -2,7 +2,7 @@
 
 Pi loads `pierre-dark` from `pi/agent/themes/pierre-dark.json`. Its UI and syntax roles map directly to the [official Pierre Dark editor theme](https://github.com/pierrecomputer/theme/blob/main/themes/pierre-dark.json), not Pierre Dark Soft or the ANSI terminal palette. Pi has fewer syntax roles than VS Code, so language-specific distinctions cannot all carry over.
 
-Ghostty loads `Pierre Dark` from `ghostty/themes/Pierre Dark`. It uses Pierre Dark's editor background `#0A0A0A` and foreground `#FAFAFA` so the Pi canvas matches the editor preview. Cursor and selection colors use the corresponding upstream roles. Its 16 ANSI colors come from Pierre Dark's terminal palette.
+Ghostty loads `Pierre Dark` from `config/ghostty/themes/Pierre Dark`. It uses Pierre Dark's editor background `#0A0A0A` and foreground `#FAFAFA` so the Pi canvas matches the editor preview. Cursor and selection colors use the corresponding upstream roles. Its 16 ANSI colors come from Pierre Dark's terminal palette.
 
 Rex is the default coordinator terminal. Its existing appearance is backed up in `rex/appearance/appearance.plist`, separately from the Pi theme. The migration does not write Rex appearance settings. See [Rex configuration](../rex/README.md#appearance) for capture, check and restore commands.
 

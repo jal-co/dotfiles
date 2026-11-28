@@ -15,7 +15,7 @@ mise bootstrap
 cd ~/.pi/agent/extensions && npm install
 ```
 
-`mise bootstrap` installs the packages in `[bootstrap.packages]`, links every entry in `[dotfiles]`, installs runtimes from `mise/config.toml`, and installs the global npm packages listed in the `bootstrap` task. Pi installs the packages in `pi/agent/settings.json` on first start.
+`mise bootstrap` installs the packages in `[bootstrap.packages]`, links every entry in `[dotfiles]`, installs runtimes from `config/mise/config.toml`, and installs the global npm packages listed in the `bootstrap` task. Pi installs the packages in `pi/agent/settings.json` on first start.
 
 Tinycast comes from a third-party tap that mise can only read with Ruby 3, so install it with Homebrew: `brew install --cask abue-ammar/tinycast/tinycast`.
 
@@ -48,10 +48,10 @@ Credentials live in 1Password, not in any of these repos. [`docs/agent-secrets.m
 
 | Folder | Linked to |
 | --- | --- |
-| `zsh/` | `~/.zshrc` |
-| `git/` | `~/.config/git` |
-| `ghostty/`, `eza/`, `zed/`, `ponytail/`, `mise/` | `~/.config/<name>` |
-| `starship/` | `~/.config/starship.toml` |
+| `config/zsh/` | `~/.zshrc` |
+| `config/git/` | `~/.config/git` |
+| `config/ghostty/`, `config/eza/`, `config/zed/`, `config/ponytail/`, `config/mise/` | `~/.config/<name>` |
+| `config/starship/` | `~/.config/starship.toml` |
 | `agents/` | `~/.agents` (shared skills) |
 | `rex/` | Rex agent host, task runtime, session pins, launcher, `~/rex-coord` rules and settings, appearance backup |
 | `pi/` | config entries in `~/.pi` and `~/.pi/agent` |
