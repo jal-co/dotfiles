@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { lacksReply } from "../empty-reply-guard.ts";
 
-const assistant = (content: unknown, stopReason = "stop") => ({ role: "assistant", stopReason, content });
+type Part = { type: string; text?: string };
+const assistant = (content: Part[], stopReason = "stop") => ({ role: "assistant", stopReason, content });
 
 test("flags a final assistant message with no text", () => {
 	assert.equal(lacksReply([assistant([{ type: "toolCall" }])]), true);
