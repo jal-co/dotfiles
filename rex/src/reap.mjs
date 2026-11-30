@@ -6,6 +6,8 @@ const BROWSER = /(^|\/)(chrome|chromium|chromium-browser|headless_shell|chrome-h
 const DEV = new Set(['node', 'python3', 'python', 'bun', 'deno', 'vite', 'next-server', 'MainThread']);
 const OWNERS = new Set(['pi', 'claude', 'codex', 'agent-browser', 'node', 'npm', 'npx', 'pnpm', 'bun', 'playwright', 'MainThread']);
 const BROWSER_AGE = 30 * 60;
+const SERVER_AGE = 24 * 60 * 60;
+const AGENTS = new Set(['pi', 'claude', 'codex', 'agent-browser', 'rex']);
 const BROWSER_DAEMON = /(^|\/)agent-browser-(linux|darwin)-(x64|arm64)( |$)/;
 
 export function parsePs(output) {
@@ -21,7 +23,21 @@ export function owned(processes, process) {
   return false;
 }
 
-export function orphans(processes, { cwdOf = () => undefined } = {}) {
+export function ancestors(processes, process) {
+  const byPid = new Map(processes.map((entry) => [entry.pid, entry]));
+  const chain = [];
+  for (let parent = byPid.get(process.ppid); parent && parent.pid > 1 && chain.length < 64; parent = byPid.get(parent.ppid)) chain.push(parent);
+  return chain;
+}
+
+// Only servers started by hand in tmux qualify: servers that Rex or systemd start have their own idle stop, so a day-old one there is in use.
+export function abandonedServer(processes, process, listening) {
+  if (!DEV.has(process.comm) || !listening.has(process.pid) || process.age <= SERVER_AGE) return false;
+  const chain = ancestors(processes, process);
+  return chain.some((entry) => entry.comm.startsWith('tmux')) && !chain.some((entry) => AGENTS.has(entry.comm));
+}
+
+export function orphans(processes, { cwdOf = () => undefined, listening = new Set() } = {}) {
   const found = [];
   for (const process of processes) {
     if (BROWSER.test(process.args) && !process.args.includes('--type=') && process.age > BROWSER_AGE && !owned(processes, process)) {
@@ -30,6 +46,10 @@ export function orphans(processes, { cwdOf = () => undefined } = {}) {
     }
     if (DEV.has(process.comm) && cwdOf(process.pid)?.endsWith(' (deleted)')) {
       found.push({ ...process, why: `runs in a deleted directory (${cwdOf(process.pid).replace(/ \(deleted\)$/, '')})` });
+      continue;
+    }
+    if (abandonedServer(processes, process, listening)) {
+      found.push({ ...process, why: `dev server listening for ${Math.round(process.age / 3600)} h from a tmux shell with no agent above it` });
     }
   }
   return found;
@@ -53,7 +73,8 @@ async function stop(process) {
 
 export async function reap({ dryRun = false, log = console.log } = {}) {
   const processes = parsePs(run('ps', ['-eo', 'pid=,ppid=,etimes=,comm=,args=']));
-  for (const process of orphans(processes, { cwdOf })) {
+  const listening = new Set([...run('ss', ['-ltnpH']).matchAll(/pid=(\d+)/g)].map(([, pid]) => Number(pid)));
+  for (const process of orphans(processes, { cwdOf, listening })) {
     log(`${dryRun ? 'would stop' : 'stopping'} ${process.pid} ${process.comm}: ${process.why}`);
     if (!dryRun) log(`  ${process.pid}: ${await stop(process)}`);
   }

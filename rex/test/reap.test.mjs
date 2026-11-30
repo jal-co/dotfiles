@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { orphans, owned, parsePs } from '../src/reap.mjs';
+import { abandonedServer, orphans, owned, parsePs } from '../src/reap.mjs';
 
 const ps = parsePs(`
     1     0  9000 systemd /sbin/init
@@ -47,4 +47,22 @@ test('only old orphaned browsers and dev servers in deleted directories are reap
   assert.deepEqual(found.map((entry) => entry.pid), [2000, 3000]);
   assert.match(found[0].why, /no living agent or test runner above it for 67 min/);
   assert.match(found[1].why, /deleted directory \(\/home\/justin\/\.rex\/worktrees\/x\)/);
+});
+
+test('a day-old listening dev server in tmux with no agent is abandoned; agent, systemd and young ones are not', () => {
+  const tree = parsePs(`
+    900     1 9000 systemd /usr/lib/systemd/systemd --user
+    500     1 9000 tmux: server
+    501   500 9000 bash -bash
+    502   501 9000 node npm run dev
+    503   502 90000 node node /home/justin/dev/whimsy-supply/node_modules/.bin/next dev
+    504   502   600 node node /home/justin/dev/other/node_modules/.bin/vite
+    600   900 90000 node node /home/justin/dev/platform/dist/index.js
+    700   500 9000 pi pi
+    701   700 90000 node node /home/justin/dev/agent/node_modules/.bin/vite
+  `);
+  const listening = new Set([503, 504, 600, 701]);
+  const stale = tree.filter((entry) => abandonedServer(tree, entry, listening)).map((entry) => entry.pid);
+  assert.deepEqual(stale, [503]);
+  assert.equal(abandonedServer(tree, tree.find((entry) => entry.pid === 503), new Set()), false);
 });
