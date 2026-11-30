@@ -1,0 +1,54 @@
+#!/usr/bin/env node
+// Compact evidence from recent Pi sessions: what was asked, which tools ran, what failed or ran long.
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+const days = Number(process.argv[2] ?? 7);
+if (!Number.isFinite(days) || days <= 0) {
+	console.error("usage: pi-insights-context [days]");
+	process.exit(2);
+}
+const root = join(homedir(), ".pi/agent/sessions");
+const since = Date.now() - days * 864e5;
+const clip = (text, n) => String(text ?? "").replace(/\s+/g, " ").slice(0, n);
+const textOf = (content) => (Array.isArray(content) ? content.filter((p) => p.type === "text").map((p) => p.text).join(" ") : String(content ?? ""));
+
+const files = readdirSync(root, { withFileTypes: true })
+	.filter((d) => d.isDirectory())
+	.flatMap((d) => readdirSync(join(root, d.name)).filter((f) => f.endsWith(".jsonl")).map((f) => join(root, d.name, f)))
+	.map((file) => ({ file, mtime: statSync(file).mtimeMs }))
+	.filter((f) => f.mtime >= since)
+	.sort((a, b) => b.mtime - a.mtime)
+	.slice(0, 15)
+	.map((f) => f.file);
+
+const sessions = files.map((file) => {
+	const s = { file: file.slice(root.length + 1), cwd: "", asks: [], tools: {}, errors: [], slow: [] };
+	const calls = new Map();
+	for (const line of readFileSync(file, "utf8").split("\n")) {
+		if (!line) continue;
+		let e;
+		try { e = JSON.parse(line); } catch { continue; }
+		if (e.type === "session") s.cwd = e.cwd;
+		if (e.type !== "message") continue;
+		const m = e.message;
+		if (m.role === "user") s.asks.push(clip(textOf(m.content), 160));
+		if (m.role === "assistant" && Array.isArray(m.content)) {
+			for (const p of m.content) if (p.type === "toolCall") calls.set(p.id, p);
+		}
+		if (m.role === "toolResult") {
+			s.tools[m.toolName] = (s.tools[m.toolName] ?? 0) + 1;
+			const call = calls.get(m.toolCallId);
+			const input = clip(JSON.stringify(call?.arguments ?? {}), 100);
+			if (m.isError) s.errors.push({ tool: m.toolName, input, error: clip(textOf(m.content), 120) });
+			if (m.durationMs > 60000) s.slow.push({ tool: m.toolName, seconds: Math.round(m.durationMs / 1000), input });
+		}
+	}
+	s.asks = s.asks.slice(0, 25);
+	s.errors = s.errors.slice(0, 10);
+	s.slow = s.slow.slice(0, 10);
+	return s;
+});
+
+console.log(JSON.stringify({ days, sessions: sessions.length, evidence: sessions }, null, 1));
