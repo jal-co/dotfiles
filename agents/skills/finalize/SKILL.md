@@ -1,6 +1,6 @@
 ---
 name: finalize
-description: Housekeeping pass before declaring a task done: formatter, linter, leftover agent comments and tool-generated changes. Pauses for review if it changed anything.
+description: "Housekeeping pass before declaring a task done: formatter, linter, leftover agent comments and tool-generated changes. Pauses for review if it changed anything."
 disable-model-invocation: true
 ---
 

@@ -1,6 +1,6 @@
 ---
 name: pi-insights
-description: Find friction in recent Pi sessions from local transcripts: repeated corrections, failed or slow tools, and workflows worth a skill or an instruction change. Report only; no edits.
+description: "Find friction in recent Pi sessions from local transcripts: repeated corrections, failed or slow tools, and workflows worth a skill or an instruction change. Report only; no edits."
 disable-model-invocation: true
 ---
 
