@@ -140,13 +140,35 @@ test('the primary coordinator delivers forwarded events once, names their machin
   assert.equal(remote[0].message.content, 'From mac (subagent_result): ui-fix finished');
   assert.deepEqual(remote[0].options, { triggerTurn: true, deliverAs: 'steer' });
   assert.ok(existsSync(join(env.REX_HOSTS_ROOT, 'mac', 'events', 'delivered', '1-a.json')));
-  const event = { systemPromptOptions: { appendSystemPrompt: '', sections: {} } };
-  for (const handler of extension.handlers.get('before_agent_start')) {
-    try { await handler(event, ctx); } catch (error) { if (!/reading 'find'/.test(error.message)) throw error; }
-  }
-  assert.match(event.systemPromptOptions.sections.rex_remote_tasks, /"name":"mac\/ui-fix"/);
-  assert.match(event.systemPromptOptions.sections.rex_remote_tasks, /"online":false/);
-  assert.equal(event.systemPromptOptions.sections.rex_role, undefined);
+  const startRun = async () => {
+    const event = { systemPromptOptions: { appendSystemPrompt: '', sections: {} } };
+    const messages = [];
+    for (const handler of extension.handlers.get('before_agent_start')) {
+      try {
+        const result = await handler(event, ctx);
+        if (result?.message) messages.push(result.message);
+      } catch (error) { if (!/reading 'find'/.test(error.message)) throw error; }
+    }
+    return { sections: event.systemPromptOptions.sections, facts: messages.filter((message) => message.customType === 'rex_task_facts') };
+  };
+  const first = await startRun();
+  assert.equal(first.facts.length, 1);
+  assert.match(first.facts[0].content, /"name":"mac\/ui-fix"/);
+  assert.match(first.facts[0].content, /"online":false/);
+  assert.equal(first.facts[0].display, false);
+  assert.equal(first.sections.rex_remote_tasks, undefined, 'volatile task state stays out of the cached system prompt');
+  assert.equal(first.sections.rex_role, undefined);
+  assert.equal((await startRun()).facts.length, 0, 'unchanged facts are not repeated');
+  writeJson(join(env.REX_HOSTS_ROOT, 'mac', 'tasks.json'), { at: Date.now(), tasks: [{ id: 't', name: 'ui-fix', state: 'idle', branch: 'jal/ui' }] });
+  const changed = await startRun();
+  assert.equal(changed.facts.length, 1);
+  assert.match(changed.facts[0].content, /"state":"idle"/);
+  for (const handler of extension.handlers.get('session_compact') ?? []) await handler({}, ctx);
+  assert.equal((await startRun()).facts.length, 1, 'facts are restated after compaction');
+  writeJson(join(env.REX_HOSTS_ROOT, 'mac', 'tasks.json'), { at: Date.now(), tasks: [] });
+  const cleared = await startRun();
+  assert.equal(cleared.facts.length, 1);
+  assert.match(cleared.facts[0].content, /no retained or remote tasks/);
   for (const handler of extension.handlers.get('session_shutdown') ?? []) await handler({ reason: 'quit' }, ctx);
 });
 
