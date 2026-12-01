@@ -1,3 +1,4 @@
+import './session-env.mjs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';

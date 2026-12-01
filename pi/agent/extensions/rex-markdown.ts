@@ -26,7 +26,7 @@ export default async function rexMarkdown(pi: ExtensionAPI) {
   pi.on("session_start", async (_event, ctx) => {
     tickets?.close();
     tickets = undefined;
-    if (ctx.mode !== "tui" || process.platform !== "darwin" || !process.env.REX_SESSION || !process.env.REX_BLOCK) return;
+    if (ctx.mode !== "tui" || process.platform !== "darwin" || !process.env.REX_BLOCK) return;
     if (!existsSync(join(homedir(), "Applications", "Rex Markdown.app", "Contents", "MacOS", "RexMarkdown"))) {
       ctx.ui.notify("Rex Markdown needs its URL handler installed from ~/dotfiles/tools/rex-markdown/install.mjs", "warning");
       return;
@@ -37,7 +37,7 @@ export default async function rexMarkdown(pi: ExtensionAPI) {
       return;
     }
     const rex = JSON.parse(result.stdout);
-    if (!rex.endpoint?.startsWith("unix:///") || rex.session_id !== process.env.REX_SESSION || rex.block_id !== process.env.REX_BLOCK) {
+    if (!rex.endpoint?.startsWith("unix:///") || rex.block_id !== process.env.REX_BLOCK) {
       ctx.ui.notify("Rex Markdown requires a local Rex terminal", "warning");
       return;
     }
