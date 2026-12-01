@@ -1,0 +1,18 @@
+[Unit]
+Description=Atuin sync server (tailnet only)
+After=network-online.target
+
+[Service]
+ExecStart=%h/.local/share/mise/shims/atuin-server start
+Environment=ATUIN_CONFIG_DIR=%h/.config/atuin-server
+# Not "atuin-server": systemd would reuse the config folder of that name for data.
+Environment=ATUIN_DB_URI=sqlite://%S/atuin-sync/atuin.db
+StateDirectory=atuin-sync
+StateDirectoryMode=0700
+NoNewPrivileges=true
+# Retries until Tailscale has brought up the address after a reboot.
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target

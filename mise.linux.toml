@@ -1,6 +1,8 @@
 [dotfiles]
 "~/.local/bin/rex-check" = "rex/bin/rex-check"
 "~/.config/systemd/user/app-rexchecks.slice" = "rex/systemd/app-rexchecks.slice"
+"~/.config/systemd/user/atuin-server.service" = "config/atuin/atuin-server.service"
+"~/.config/atuin-server/server.toml" = "config/atuin/server.toml"
 
 [bootstrap.packages]
 "apt:build-essential" = "latest"
@@ -16,3 +18,7 @@
 "apt:docker-compose-v2" = "latest"
 "apt:sysstat" = "latest"
 "apt:atop" = "latest"
+
+[tasks.atuin-server]
+description = "Run the Atuin sync server on b1's tailnet address"
+run = "systemctl --user daemon-reload && systemctl --user enable --now atuin-server.service"

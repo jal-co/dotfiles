@@ -18,3 +18,5 @@ uv        = { version = "latest", os = ["linux"] }
 "npm:portless" = "latest"
 # Pinned: the filters and import-filtered.py are tested against this release.
 atuin = "18.25.1"
+# The sync server, b1 only (x86_64).
+"github:atuinsh/atuin" = { version = "18.25.1", asset_pattern = "atuin-server-x86_64-unknown-linux-gnu.tar.gz", os = ["linux"] }

@@ -1,4 +1,5 @@
-# Atuin: local command history only. No account, sync, output capture, agent
+# Atuin: shell and Pi command history, synced only through the private server
+# on b1 (config/atuin/server.toml). No Atuin Cloud, output capture, agent
 # threads or MCP. Agents search it through ~/.agents/skills/atuin-history.
 #
 # Import old shell history only with `python3 -I import-filtered.py zsh` from
@@ -8,7 +9,9 @@
 # To move the pin, pass test_import_filtered.py on the new version first, then
 # add it to VALIDATED_ATUIN in import-filtered.py.
 
-auto_sync = false
+# Takes effect only on a machine logged in to the b1 server.
+auto_sync = true
+sync_address = "http://b1.tail95e906.ts.net:8888"
 update_check = false
 show_whats_new = false
 

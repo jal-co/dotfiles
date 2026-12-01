@@ -1,0 +1,12 @@
+# Private Atuin sync server on b1. It listens only on b1's Tailscale address,
+# so only tailnet devices reach it; WireGuard encrypts the traffic and Atuin
+# encrypts the history itself. Publishing through `tailscale serve` would need
+# root on b1. Registration stays closed: create accounts with
+# `atuin-server admin user create`.
+host = "100.110.38.4"
+port = 8888
+open_registration = false
+
+# Account: justin. Its password is in ~/.local/state/atuin-sync/account (0600)
+# on b1. To join a machine, pipe that file and `atuin key` from b1 straight into
+# `ATUIN_ENCRYPTION_KEY=... atuin login -u justin -p -` there, never via output.

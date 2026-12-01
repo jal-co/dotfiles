@@ -114,6 +114,8 @@ export default function atuinPiExtension(pi: ExtensionAPI) {
 		if (!historyId) return;
 		pending.delete(event.toolCallId);
 
-		await endHistory(pi, ctx.cwd, historyId, exitCodeFromResult(event.result, event.isError));
+		// Not awaited: when a sync is due, `history end` runs it before exiting, and
+		// the agent should not wait on the network. endHistory never rejects.
+		void endHistory(pi, ctx.cwd, historyId, exitCodeFromResult(event.result, event.isError));
 	});
 }

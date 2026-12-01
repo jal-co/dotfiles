@@ -6,7 +6,7 @@ description: Search the shell commands Justin and coding agents ran before, from
 # Atuin history search
 
 <overview>
-Atuin stores commands on this machine only: command, directory, time, exit code and author. Justin's zsh commands have a user author. Pi's bash tool calls have author `pi`. Output and conversations are never stored. b1 and the Mac each have their own store; nothing syncs between them.
+Atuin stores command, directory, time, exit code, host and author. Justin's zsh commands have a user author. Pi's bash tool calls have author `pi`. Output and conversations are never stored. b1 and the Mac sync through a private Atuin server on b1, so a search on either machine covers both; `{host}` says where a command ran.
 </overview>
 
 <constraints>
@@ -15,8 +15,7 @@ Atuin stores commands on this machine only: command, directory, time, exit code 
 - Every search MUST have a query, a directory or workspace scope, or a time bound, plus `--limit` of 50 or less. A full-history dump fills the context with unrelated, possibly private commands.
 - Search only when the task needs it. MUST NOT add history to prompts, memory, notes or files on a schedule or by default.
 - Filters keep known credential shapes out, but best effort only. If a result shows a value that looks like a credential, MUST NOT repeat it in replies, tool calls, files or commits. Write `[credential]` in its place and tell Justin which entry (time and directory) holds it, so he can delete it himself.
-- Read-only. MUST NOT run `atuin search --delete` or `--delete-it-all`, `atuin history prune`, `dedup` or `init-store`, `atuin import`, `atuin setup`, `atuin config set`, `atuin sync`, `login`, `register`, `key`, `atuin threads` or `atuin daemon`. Each one changes the store, its config, or reaches the network.
-- MUST NOT copy, export or sync a history store between machines. To search the other machine when Justin asks, run the same bounded search there over ssh.
+- Read-only. MUST NOT run `atuin search --delete` or `--delete-it-all`, `atuin history prune`, `dedup` or `init-store`, `atuin import`, `atuin setup`, `atuin config set`, `atuin sync`, `atuin store`, `login`, `logout`, `register`, `key`, `atuin account`, `atuin threads` or `atuin daemon`. Each one changes the store, its config, the synced account, or prints the encryption key. A deletion syncs to every machine.
 
 </constraints>
 
@@ -26,7 +25,7 @@ Prefix every call with a fresh session id, because `atuin search` fails without 
 
 ```bash
 ATUIN_SESSION=$(atuin uuid) atuin search --author '$all-user' --limit 20 \
-  --format '{time}\t{exit}\t{author}\t{directory}\t{command}' -- 'pnpm test' | cut -c1-300 | head -n 100
+  --format '{time}\t{exit}\t{author}\t{host}\t{directory}\t{command}' -- 'pnpm test' | cut -c1-300 | head -n 100
 ```
 
 Choose each flag by walking this list:
@@ -39,7 +38,7 @@ Choose each flag by walking this list:
 2. Place.
    - This repository, any subdirectory: `--filter-mode workspace`, run from inside the repo (it scopes from `$PWD`).
    - One exact directory: `--cwd /abs/path`. It does not include subdirectories.
-   - Other machines' paths differ: b1 is `/home/justin`, the Mac is `/Users/justin`.
+   - Only this machine: `--filter-mode host`. Paths differ by machine: b1 is `/home/justin`, the Mac is `/Users/justin`.
 3. Time: `--after '2 weeks ago'`, `--after yesterday`, `--before 2026-11-01`.
 4. Status: `-e 0` for commands that worked, `--exclude-exit 0` for failures. Exit `-1` means the command never reported an end.
 5. Match: the query is fuzzy by default. Use `--search-mode fulltext` for an exact substring, `--search-mode prefix` for a command start. An empty query `-- ''` needs a place or time bound.
