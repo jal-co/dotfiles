@@ -12,6 +12,7 @@ dotfiles.relative_symlinks = true
 "~/.config/mise" = "config/mise"
 "~/.config/ponytail" = "config/ponytail"
 "~/.config/starship.toml" = "config/starship/starship.toml"
+"~/.atuin/config.toml" = "config/atuin/config.toml"
 "~/.agents" = "agents"
 "~/.local/bin/dotpull" = "bin/dotpull"
 "~/.local/bin/pinned" = "rex/bin/pinned"

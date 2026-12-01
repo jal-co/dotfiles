@@ -1,0 +1,85 @@
+# Atuin: local command history only. No account, sync, output capture, agent
+# threads or MCP. Agents search it through ~/.agents/skills/atuin-history.
+#
+# Import old shell history only with `python3 -I import-filtered.py zsh` from
+# this folder. `atuin import` and `atuin setup` store every line, ignoring the
+# filters below (18.25.1); setup also adds agent hooks and MCP everywhere.
+# Atuin is pinned in config/mise/config.toml, so it never upgrades on its own.
+# To move the pin, pass test_import_filtered.py on the new version first, then
+# add it to VALIDATED_ATUIN in import-filtered.py.
+
+auto_sync = false
+update_check = false
+show_whats_new = false
+
+# Ctrl-R opens Atuin; the up arrow keeps zsh's own history.
+bind_up_arrow = false
+
+secrets_filter = true
+
+# Unanchored Rust regexes. Atuin drops a matching command when the zsh or Pi
+# hook records it. Plain `atuin import` and `atuin setup` ignore these filters;
+# import-filtered.py applies them. Best effort only.
+history_filter = [
+  # Values assigned to credential-named variables, flags and headers.
+  "(?i)\\b[a-z0-9_]*(token|secret|passw(or)?d|api_?key|_key|credentials?|cookie)\\s*[:=]",
+  "\\bMASTRA_[A-Z0-9_]*\\s*=",
+  "(?i)--(token|secret|passw(or)?d|api-?key|client-secret|private-key|auth)(\\s|=)",
+  "(?i)\\b(authorization|x-api-key|x-auth-token)\\s*:",
+  "(?i)\\bbearer\\s+\\S",
+  "\\bcurl\\b.*\\s-u\\s*\\S+:\\S+",
+  "://[^/\\s:@]+:[^/\\s@]+@",
+  # Commands that print or fetch credentials, or dump the environment.
+  "\\bop\\s+(read|inject|run|item\\s+get|document\\s+get|signin|service-account)\\b",
+  "(?i)\\bauth\\s+(print-)?[a-z-]*token\\b",
+  "\\bgh\\s+auth\\s+status\\b.*--show-token",
+  "\\bprintenv\\b",
+  "\\benv\\s*($|\\||>|;)",
+  "^\\s*(export\\s+-p|set|declare\\s+-x)\\s*$",
+  "\\baws\\s+(configure\\s+get|sts\\s+get-session-token|ecr\\s+get-login-password)",
+  "\\b(vault\\s+(kv\\s+get|read|token)|pass\\s+show|security\\s+find-[a-z-]*password)",
+  "\\bkubectl\\s+get\\s+secrets?\\b",
+  "\\b(railway\\s+(variables?|vars)|vercel\\s+env|doppler\\s+secrets|heroku\\s+config|fly\\s+secrets|wrangler\\s+secret|gh\\s+secret|atuin\\s+key)\\b",
+  "\\badmin-cli\\b.*\\b(env|vars?|variables?|secrets?|tokens?|credentials?|keys?)\\b",
+  # Reading credential files.
+  "\\b(cat|less|more|head|tail|bat|grep|rg|sed|awk|strings|xxd|base64|pbcopy|jq)\\s.*(\\.env\\b|\\.envrc|agents\\.env|claude\\.env|review-sync/env|\\.zshrc\\.local|auth\\.json|claude-pool\\.json|credentials|\\.netrc|\\.pgpass|\\.git-credentials|\\.npmrc|id_(rsa|ecdsa|ed25519)\\b|\\.pem\\b|\\.p12\\b|\\.key\\b)",
+  # Token formats the built-in secrets_filter does not cover: PostHog, Resend,
+  # WorkOS-style sk_ keys, Neon passwords, and JWTs.
+  "\\b(phx|re|sk_(test|live)|npg)_[A-Za-z0-9_-]{16,}",
+  "\\beyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.",
+]
+
+# Nothing run from these directories is stored.
+cwd_filter = [
+  "(?i)exposedkeys",
+  "(?i)/(incidents?|secrets?|credentials)(/|$)",
+  "/\\.config/op(/|$)",
+  "/\\.ssh(/|$)",
+]
+
+[threads]
+# Agent conversations are never captured, with or without tool calls.
+enabled = false
+capture_tools = false
+
+[output]
+enabled = false
+
+[daemon]
+enabled = false
+autostart = false
+
+# Only used for captured output and threads, both off; kept so turning either
+# on later starts from the same rules.
+[security]
+redact_patterns = [
+  "\\b(phx|re|sk_(test|live)|npg)_[A-Za-z0-9_-]{16,}",
+  "\\bMASTRA_[A-Z0-9_]*\\s*=\\s*(?<secret>\\S+)",
+]
+sensitive_files = [
+  "~/.config/op/**",
+  "~/.config/agents/*.env",
+  "~/.config/review-sync/env",
+  "~/.zshrc.local",
+  "~/.pi/agent/claude-pool.json",
+]

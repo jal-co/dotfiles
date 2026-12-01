@@ -123,6 +123,11 @@ setopt PUSHD_IGNORE_DUPS
 
 eval "$(starship init zsh)"
 
+# After oh-my-zsh so Atuin's Ctrl-R replaces fzf's; ~/.atuin/config.toml leaves the up arrow to zsh.
+if command -v atuin >/dev/null 2>&1; then
+  eval "$(atuin init zsh)"
+fi
+
 export AGENT_BROWSER_COLOR_SCHEME="dark"
 
 # Local overrides

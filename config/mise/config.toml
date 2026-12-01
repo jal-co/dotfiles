@@ -16,3 +16,5 @@ gitleaks  = { version = "latest", os = ["linux"] }
 uv        = { version = "latest", os = ["linux"] }
 "npm:oxlint" = { version = "latest", os = ["linux"] }
 "npm:portless" = "latest"
+# Pinned: the filters and import-filtered.py are tested against this release.
+atuin = "18.25.1"
