@@ -146,7 +146,7 @@ test('release hands a stopped server\'s ports back so it can be started by hand'
 test('a front port signs page loads in, proxies the app and its sockets, and wakes it when stopped', async (t) => {
   const [port, front] = [await freePort(), await freePort()];
   const id = `front-${port}`;
-  const wsServer = `require('http').createServer((q,s)=>s.end('app '+(q.headers.cookie||'none'))).on('upgrade',(q,sock)=>{sock.write('HTTP/1.1 101 Switching Protocols\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\n\\r\\n');sock.on('data',(d)=>sock.write('echo:'+d))}).listen(Number(process.env.PORT),'127.0.0.1')`;
+  const wsServer = `require('http').createServer((q,s)=>s.end(q.url==='/host'?q.headers.host:'app '+(q.headers.cookie||'none'))).on('upgrade',(q,sock)=>{sock.write('HTTP/1.1 101 Switching Protocols\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\n\\r\\n');sock.on('data',(d)=>sock.write('echo:'+d))}).listen(Number(process.env.PORT),'127.0.0.1')`;
   await runs.run({ id, ports: [port], command: [process.execPath, '-e', wsServer] });
   runs.register({ ...runs.load(id), front, cookie: 'wos-session', login: 'echo starting; echo sealed-abc', pids: runs.load(id).groups.map((group) => group.pid) });
   const lines = [];
@@ -170,6 +170,7 @@ test('a front port signs page loads in, proxies the app and its sockets, and wak
   assert.equal((await get(front, { 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty' }, '/v1/x')).body, 'app none');
   assert.equal((await get(front, { ...nav, cookie: 'rex-nologin=1' })).body, 'app rex-nologin=1');
   assert.equal((await get(front, { ...nav, host: 'evil.example' })).status, 421);
+  assert.equal((await get(front, { ...nav, cookie: 'wos-session=sealed-abc', host: 'platform.pltfrm-1.localhost' }, '/host')).body, `localhost:${port}`);
 
   const { connect: tcp } = await import('node:net');
   const echoed = await new Promise((resolve, reject) => {

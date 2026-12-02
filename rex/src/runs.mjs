@@ -326,8 +326,11 @@ export class Preloads {
   }
 }
 
+// Platform's dev server sends every `*.localhost` host to its edge router as a deployment, so the app sees plain localhost.
+const upstreamHost = (port) => `localhost:${port}`;
+
 function proxy(port, request, response, { inject, seen } = {}) {
-  const headers = { ...request.headers };
+  const headers = { ...request.headers, host: upstreamHost(port) };
   if (inject) for (const name of ['if-none-match', 'if-modified-since']) delete headers[name];
   const upstream = httpRequest({ host: '127.0.0.1', port, method: request.method, path: request.url, headers }, (reply) => {
     seen?.(reply.statusCode);
@@ -354,7 +357,10 @@ function proxy(port, request, response, { inject, seen } = {}) {
 function proxyUpgrade(port, request, socket, head) {
   const upstream = connect(port, '127.0.0.1', () => {
     const lines = [`${request.method} ${request.url} HTTP/1.1`];
-    for (let index = 0; index < request.rawHeaders.length; index += 2) lines.push(`${request.rawHeaders[index]}: ${request.rawHeaders[index + 1]}`);
+    for (let index = 0; index < request.rawHeaders.length; index += 2) {
+      const name = request.rawHeaders[index];
+      lines.push(`${name}: ${name.toLowerCase() === 'host' ? upstreamHost(port) : request.rawHeaders[index + 1]}`);
+    }
     upstream.write(`${lines.join('\r\n')}\r\n\r\n`);
     if (head.length) upstream.write(head);
     upstream.pipe(socket).pipe(upstream);
