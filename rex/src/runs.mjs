@@ -382,8 +382,9 @@ export function createFront(id, { onStart, login, preloads = new Preloads() }) {
       response.writeHead(302, { location: '/', 'set-cookie': [`${record.cookie}=; Path=/; Max-Age=0`, `${NO_LOGIN}=1; Path=/; Max-Age=31536000; SameSite=Lax`] }).end();
       return;
     }
+    // Signing in again also drops the old session cookie, which may have expired, so the next load mints a fresh one.
     if (record.login && path === '/_rex/login') {
-      response.writeHead(302, { location: '/', 'set-cookie': `${NO_LOGIN}=; Path=/; Max-Age=0` }).end();
+      response.writeHead(302, { location: '/', 'set-cookie': [`${record.cookie}=; Path=/; Max-Age=0`, `${NO_LOGIN}=; Path=/; Max-Age=0`] }).end();
       return;
     }
     if (needsLogin(record, request)) {

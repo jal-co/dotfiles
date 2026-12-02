@@ -170,6 +170,9 @@ test('a front port signs page loads in, proxies the app and its sockets, and wak
   assert.equal((await get(front, { 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty' }, '/v1/x')).body, 'app none');
   assert.equal((await get(front, { ...nav, cookie: 'rex-nologin=1' })).body, 'app rex-nologin=1');
   assert.equal((await get(front, { ...nav, host: 'evil.example' })).status, 421);
+  const relogin = await new Promise((resolve) => request({ port: front, host: '127.0.0.1', path: '/_rex/login', headers: { ...nav, cookie: 'wos-session=expired; rex-nologin=1' } }, (response) => { response.resume(); resolve(response.headers); }).end());
+  assert.deepEqual(relogin['set-cookie'], ['wos-session=; Path=/; Max-Age=0', 'rex-nologin=; Path=/; Max-Age=0']);
+  assert.equal(relogin.location, '/');
   assert.equal((await get(front, { ...nav, cookie: 'wos-session=sealed-abc', host: 'platform.pltfrm-1.localhost' }, '/host')).body, `localhost:${port}`);
 
   const { connect: tcp } = await import('node:net');
