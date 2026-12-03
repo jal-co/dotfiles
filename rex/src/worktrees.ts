@@ -38,6 +38,21 @@ export function contained(root, path) {
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
 }
 
+export function uncommitted(path) {
+  return git(path, ['status', '--porcelain=v1', '--untracked-files=all', '-z']).split('\0').filter((entry) => entry && !entry.startsWith(' D '));
+}
+
+// True when every commit of the checkout is in the pull request head, so removing the checkout loses nothing the PR lacks.
+export function withinHead(path, oid) {
+  try {
+    const head = git(path, ['rev-parse', 'HEAD']).trim();
+    if (head !== oid) git(path, ['merge-base', '--is-ancestor', head, oid]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function discardCheckout(repo, path, trash = join(homedir(), '.rex', 'trash')) {
   const common = realpathSync(git(repo, ['rev-parse', '--path-format=absolute', '--git-common-dir']).trim());
   const pointer = /^gitdir: (.+)$/m.exec(readFileSync(join(path, '.git'), 'utf8'))?.[1]?.trim();
@@ -45,7 +60,7 @@ export function discardCheckout(repo, path, trash = join(homedir(), '.rex', 'tra
   const admin = realpathSync(pointer);
   if (!contained(join(common, 'worktrees'), admin) || admin === join(common, 'worktrees')) throw new Error(`${path} points outside its repository's worktree metadata.`);
   if (registeredWorktrees(repo).some((row) => row.path === path && row.locked)) throw new Error(`${path} is a locked Git worktree.`);
-  const changes = git(path, ['status', '--porcelain=v1', '--untracked-files=all', '-z']).split('\0').filter((entry) => entry && !entry.startsWith(' D '));
+  const changes = uncommitted(path);
   if (changes.length) throw new Error(`${path} has ${changes.length} uncommitted or untracked change${changes.length === 1 ? '' : 's'}; commit or preserve them first.`);
   mkdirSync(trash, { recursive: true, mode: 0o700 });
   const target = join(trash, `${basename(path)}-${randomUUID()}`);

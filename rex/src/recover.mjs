@@ -39,12 +39,22 @@ export function tabProgram(surface) {
   }
 }
 
-export function classify(tasks, cwd, coordinator, { birth = processBirth, probe = probeProcess, tab = tabProgram, holders = cwdHolders, command = processCommand } = {}) {
+// A live coordinator fences only the agents its own host supervises, as RexRecovery.otherOwner does.
+export function hostedBy(owner, id, root = taskRoot()) {
+  try {
+    const value = JSON.parse(readFileSync(join(root, 'coordinators', `${owner.pid}.json`), 'utf8'));
+    return !(value.version === 1 && value.birth === owner.birth && Array.isArray(value.hosted)) || value.hosted.includes(id);
+  } catch {
+    return true;
+  }
+}
+
+export function classify(tasks, cwd, coordinator, { birth = processBirth, probe = probeProcess, tab = tabProgram, holders = cwdHolders, command = processCommand, hosts = hostedBy } = {}) {
   return tasks.filter((task) => task.originCwd === cwd && !task.completed && (!task.stopConfirmed || task.stashed)).map((task) => {
     const row = { id: task.logicalId ?? task.id, name: task.name, sessionFile: task.sessionFile, branch: task.branch, worktree: task.worktree };
     if (task.stashed) return { ...row, state: 'stashed' };
     const ownerAlive = birth(task.owner.pid) === task.owner.birth;
-    if (ownerAlive && !(coordinator && task.owner.pid === coordinator.pid && task.owner.birth === coordinator.birth)) return { ...row, state: 'other-owner', reason: `owned by live coordinator process ${task.owner.pid}` };
+    if (ownerAlive && !(coordinator && task.owner.pid === coordinator.pid && task.owner.birth === coordinator.birth) && hosts(task.owner, task.id)) return { ...row, state: 'other-owner', reason: `owned by live coordinator process ${task.owner.pid}` };
     let result;
     try { result = probe(task.identity); } catch (error) { result = { state: 'unknown', reason: String(error) }; }
     if (result.state !== 'crashed') return { ...row, state: result.state, reason: result.reason };
@@ -100,7 +110,7 @@ async function main() {
   }
 
   const rows = classify(store.list(), cwd, coordinator);
-  const label = { alive: 'running', crashed: 'agent gone, needs your decision', unknown: 'unverifiable, left alone', stashed: 'stashed, left alone', 'other-owner': 'left alone', busy: 'already running by hand, left alone' };
+  const label = { alive: 'running', crashed: 'agent gone, needs your decision', unknown: 'unverifiable, left alone', stashed: 'stashed, left alone', 'other-owner': 'left alone', busy: 'a program runs in its tab or checkout; stop or stash the task in the coordinator to close it' };
   for (const row of rows) console.log(`  ${row.name}: ${label[row.state]}${row.reason && row.state !== 'crashed' ? ` (${row.reason})` : ''}`);
   if (!rows.length) console.log('No retained tasks to recover.');
 

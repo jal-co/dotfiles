@@ -450,3 +450,30 @@ test('recovery is announced only after GitHub actually answers, not for candidat
   assert.equal(f.messages.length, 0, 'the delivered merge is not announced again');
   await watcher.close();
 });
+
+test('a renamed checkout is tracked by the branch it is on now', async () => {
+  const f = fixture();
+  await f.watcher.tick();
+  await f.watcher.close();
+  f.pr.url = 'https://github.com/example/project/pull/13'; f.pr.headRefName = 'feat/renamed';
+  const watcher = new PullRequestWatcher({ ...f.options, branchOf: () => 'feat/renamed' });
+  f.store.writeSweep('/coordinator', {});
+  await watcher.tick();
+  assert.deepEqual(f.store.list('/coordinator').map((row) => [row.url.slice(-2), row.branch]).sort(), [['12', 'feat/test'], ['13', 'feat/renamed']]);
+  assert.deepEqual(f.notices, []);
+  await watcher.close();
+});
+
+test('a merged checkout that cleans up by itself is reported as cleaned, and one that cannot waits for approval', async () => {
+  for (const [cleaned, pattern, cleanup] of [['Removed /checkout.', /cleaned up automatically: Removed \/checkout\./, 'removed'], [undefined, /not cleanup approval/, 'pending']]) {
+    const f = fixture();
+    f.pr.state = 'MERGED'; f.pr.mergedAt = '2026-10-27T00:00:00Z';
+    const asked = [];
+    const watcher = new PullRequestWatcher({ ...f.options, autoClean: async (row) => { asked.push(row.url); return cleaned; } });
+    await watcher.tick();
+    assert.deepEqual(asked, [f.pr.url]);
+    assert.match(f.messages[0].content, pattern);
+    assert.equal(f.store.list('/coordinator')[0].cleanup, cleanup);
+    await watcher.close();
+  }
+});

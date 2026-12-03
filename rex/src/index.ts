@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { Type } from '@sinclair/typebox';
 import { RexSurfaceProvider, repositoryFor, surfaceTarget } from './provider.ts';
-import { discardCheckout, RexWorktrees } from './worktrees.ts';
+import { discardCheckout, RexWorktrees, uncommitted, withinHead } from './worktrees.ts';
 import { infrastructureFor, releaseInfrastructure } from './runtime.ts';
 import { coordinatorInstructions } from './instructions.ts';
 import { readModules } from './module-config.ts';
@@ -39,7 +39,17 @@ export default async function rexAgents(pi: ExtensionAPI) {
     load('pi-extension/subagents/config-path.ts'),
     load('maestro/adapters/pi/launch.ts'),
   ]);
-  const pullRequests = registerPullRequests(pi, () => worktrees.records());
+  const pullRequests = registerPullRequests(pi, () => worktrees.records(), {
+    branchOf: (checkout) => { try { return worktrees.verify(checkout).branch || undefined; } catch { return undefined; } },
+    // Justin's rule: a merged checkout goes by itself unless a follow-up is running through its session.
+    autoClean: async (row, ctx) => {
+      const task = new TaskStore().list().find((entry) => entry.id === row.taskId);
+      if (task && !task.stopConfirmed && (['working', 'blocked', 'stopping'].includes(task.state) || task.queued || task.dispatching)) return undefined;
+      if (uncommitted(row.checkout).length || !withinHead(row.checkout, row.head)) return undefined;
+      const done = await cleanup({ id: row.taskId, checkout: row.checkout, preserve: false }, ctx);
+      return done.ok && worktrees.records().some((record) => record.path === row.checkout && record.removed) ? done.text : undefined;
+    },
+  });
   registerWork(pi);
   const history = new TaskHistory();
   pi.registerTool({

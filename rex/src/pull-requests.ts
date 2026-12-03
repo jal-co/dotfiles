@@ -3,7 +3,7 @@ import { Type } from '@sinclair/typebox';
 import { PullRequestWatcher, PullRequestStore } from './pull-request-watcher.ts';
 import { TaskStore } from './tasks.ts';
 
-export function registerPullRequests(pi: ExtensionAPI, records: () => unknown[]) {
+export function registerPullRequests(pi: ExtensionAPI, records: () => unknown[], { branchOf, autoClean }: { branchOf?: (checkout) => string | undefined; autoClean?: (row, ctx) => Promise<string | undefined> } = {}) {
   const store = new PullRequestStore();
   let watcher: PullRequestWatcher | undefined;
   const receipts = (ctx) => {
@@ -14,7 +14,8 @@ export function registerPullRequests(pi: ExtensionAPI, records: () => unknown[])
   pi.on('session_start', async (_event, ctx) => {
     await watcher?.close();
     watcher = new PullRequestWatcher({ store, origin: ctx.cwd, tasks: () => new TaskStore().list(), records,
-      send: (message, options) => pi.sendMessage(message, options),
+      send: (message, options) => pi.sendMessage(message, options), branchOf,
+      autoClean: autoClean && ((row) => autoClean(row, ctx)),
       notify: (message) => ctx.ui.notify(message, 'warning') });
     receipts(ctx);
     watcher.reconcileCleanup(records());
@@ -24,7 +25,7 @@ export function registerPullRequests(pi: ExtensionAPI, records: () => unknown[])
   pi.on('session_shutdown', async (_event, ctx) => { receipts(ctx); await watcher?.close(); });
   pi.registerTool({
     name: 'rex_pr_track', label: 'Track task PR',
-    description: 'Persist a GitHub PR watch for a retained Rex task. Pass its task/logical ID and canonical PR URL after authorized publication. GitHub repository and head branch must match the task. Watches survive reloads and restarts; merge notifications ask Justin before cleanup. Never grants cleanup approval.',
+    description: 'Persist a GitHub PR watch for a retained Rex task. Pass its task/logical ID and canonical PR URL after authorized publication. GitHub repository and head branch must match the task. Watches survive reloads and restarts; on merge a clean checkout that is fully in the PR and has no follow-up running is cleaned up automatically; anything else waits for Justin in the Inbox. Never grants cleanup approval.',
     parameters: Type.Object({ taskId: Type.String(), url: Type.String() }),
     async execute(_id, params) {
       if (!watcher) throw new Error('PR watcher has not started');

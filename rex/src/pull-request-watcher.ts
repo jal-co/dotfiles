@@ -95,8 +95,8 @@ export class PullRequestStore {
 }
 
 export class PullRequestWatcher {
-  constructor({ store = new PullRequestStore(), origin, tasks, records, send, notify, query = github, interval = 300000 }) {
-    Object.assign(this, { store, origin, tasks, records, send, notify, query, interval });
+  constructor({ store = new PullRequestStore(), origin, tasks, records, send, notify, query = github, interval = 300000, branchOf = () => undefined, autoClean }) {
+    Object.assign(this, { store, origin, tasks, records, send, notify, query, interval, branchOf, autoClean });
     this.controller = new AbortController();
     this.closed = false;
     this.errors = new Set();
@@ -106,7 +106,8 @@ export class PullRequestWatcher {
     const unique = new Map();
     for (const task of this.tasks().filter((row) => row.originCwd === this.origin && row.worktree && row.branch)) {
       const checkout = records.find((row) => row.path === task.worktree && row.branch === task.branch && !row.removed);
-      if (checkout) unique.set(checkout.path, { task, checkout });
+      // The branch a checkout is on now is the one its PR comes from, also after a rename.
+      if (checkout) unique.set(checkout.path, { task: { ...task, branch: this.branchOf(checkout) ?? task.branch }, checkout });
     }
     return [...unique.values()];
   }
@@ -170,6 +171,15 @@ export class PullRequestWatcher {
         if (row.state !== 'MERGED' || row.cleanup !== 'pending' || row.notification) continue;
         row.notification = 'pending';
         this.store.write(row);
+        const cleaned = await Promise.resolve(this.autoClean?.(row)).catch(() => undefined);
+        if (cleaned) {
+          this.store.write({ ...row, cleanup: 'removed' });
+          this.send({ customType: 'rex_pr_merged', display: true,
+            content: `PR merged: ${row.url}\nTask: ${row.name}\nIts checkout was clean, fully in the PR and had no follow-up running, so it was cleaned up automatically: ${cleaned}\nTell Justin in one line that it merged and was cleaned up.`,
+            details: { rexPullRequest: { origin: this.origin, url: row.url } } },
+          { triggerTurn: true, deliverAs: 'steer' });
+          continue;
+        }
         this.send({ customType: 'rex_pr_merged', display: true,
           content: `PR merged: ${row.url}\nTask: ${row.name}\nCheckout: ${row.checkout}\nTell Justin in one line that it merged. The cleanup approval waits for him in the command center Inbox; do not ask about cleanup in chat. Merge is not cleanup approval. Do not stop processes or remove anything until he approves.`,
           details: { rexPullRequest: { origin: this.origin, url: row.url } } },
@@ -185,7 +195,7 @@ export class PullRequestWatcher {
     let outage;
     for (const candidate of this.candidates()) {
       if (this.closed) return;
-      const known = saved.filter((row) => row.checkout === candidate.checkout.path);
+      const known = saved.filter((row) => row.checkout === candidate.checkout.path && row.branch === candidate.task.branch);
       try {
         if (!known.length) {
           const pr = await this.lookup(candidate, undefined, names);

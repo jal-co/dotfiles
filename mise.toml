@@ -19,6 +19,7 @@ dotfiles.relative_symlinks = true
 "~/.local/bin/rex-linear" = "rex/bin/rex-linear"
 "~/.local/bin/rex-remote" = "rex/bin/rex-remote"
 "~/.local/bin/rex-recover" = "rex/bin/rex-recover"
+"~/.local/bin/rex-tidy" = "rex/bin/rex-tidy"
 "~/.local/bin/rex-run" = "rex/bin/rex-run"
 "~/rex-coord/AGENTS.md" = "rex/coordinator/AGENTS.md"
 "~/rex-coord/.pi/settings.json" = "rex/coordinator/settings.json"

@@ -57,6 +57,7 @@ A corrupt pin file is reported rather than overwritten. An interrupted pin edit 
 | `src/worktrees.ts` | Durable checkout ownership, leases, reuse and explicit cleanup |
 | `src/pinned.mjs`, `bin/pinned` | The `pinned` launcher |
 | `src/recover.mjs`, `bin/rex-recover` | [Recovery after a restart](#recovery-after-a-restart): reopens the coordinator conversation and lists gone tasks for a decision |
+| `src/tidy.mjs`, `bin/rex-tidy` | [Tidying up](#tidying-up): retires tasks whose agent is gone and removes merged, clean checkouts without the model |
 | `config/modules.json` | Independent recovery and overview switches |
 | `config/init.lua` | Native Rex command-palette actions |
 | `plugins/session-pins/` | Persistent pins, event-driven order enforcement and the Lua actions |
@@ -91,7 +92,7 @@ The coordinator checks managed task branches through read-only `gh` queries ever
 
 PR records live in `~/.rex/pull-requests`, outside Git. Watches resume on coordinator reload or restart. They do not run while the coordinator is closed. Each check asks GitHub for a repository's name once, however many tasks share it. Coordinators in the same directory share one persisted due time, kept under the watcher lock. Every watcher checks it, including the one that set it, so neither extra ticks, a reload nor a second coordinator repeats a sweep before it is due, and each watcher's timer wakes at that time. Merge notifications still go out on every tick. Explicit `rex_pr_track` registration still checks GitHub right away. An exhausted rate limit or an unreachable GitHub ends the sweep at once instead of failing every remaining task. A rate limit pauses checks for every coordinator until GitHub's reset time, or 15 minutes when it gives none; a network outage retries when the next sweep is due. Either is announced once, with one more line once GitHub actually answers again, and watches stay registered throughout. Other GitHub failures are reported once per task. None of them count as merges. Closed-but-unmerged PRs do not trigger cleanup prompts.
 
-A verified merge sends one coordinator message asking whether to clean up the task. Nothing is stopped or removed automatically. `/rex-prs` shows PR state, notification delivery and cleanup state. `/rex-pr-retain <URL>` records a decision to keep the task without further cleanup prompts. After approval, the coordinator follows the existing process-ownership and worktree-removal checks; successful removal updates the saved cleanup state.
+On a verified merge the coordinator cleans the task up by itself when its checkout is clean, every commit is in the merged PR head and no follow-up is running through its session (the task is not working, blocked, stopping or holding a queued message): it stops the idle agent, archives the logs, removes the checkout and keeps the branch, then tells you in one line. Anything else sends one coordinator message and waits for your approval in the Inbox. A checkout is matched by the branch it is on now, so a branch renamed after launch is still tracked. `/rex-prs` shows PR state, notification delivery and cleanup state. `/rex-pr-retain <URL>` records a decision to keep the task without further cleanup prompts. After approval, the coordinator follows the existing process-ownership and worktree-removal checks; successful removal updates the saved cleanup state.
 
 Notification receipts prevent routine replay after restart. If the coordinator crashes between queuing a notification and saving its receipt, it reports delivery as uncertain rather than silently sending it again. A busy or stale PR-check lock is reported with its path; verify the recorded PID/start time before recovering it.
 
@@ -358,7 +359,7 @@ On first installation, reload the coordinator and any already-running task agent
 
 An ordinary interactive Pi, and the coordinator, report `pi --session <saved file>` through OSC 7577 once their conversation is saved, so a Rex server restart reopens the same conversation in the same pane and directory. It reopens saved state; an interrupted tool call does not continue. `init.lua` trusts exactly two commands: `pi --session <file under ~/.pi/agent/sessions>`, and the same command with `--approve` only in `~/rex-coord`. They are written out in full, without a `flags` section, because Pi renames its process to `pi` and Rex cannot read its launch flags. `--model` is left out because the saved session restores its model.
 
-Pi does not report for `--no-session`, print, JSON or RPC modes, any launch flag outside `--approve`, `--model`, `--name` and the session pickers, a Pi outside the managed install, or a managed task (`PI_REX_AGENT=1` or `PI_SUBAGENT_ID`). Managed tasks keep coordinator recovery as their only restart path, so their leases, attestation and ownership checks are unchanged. Every Pi removes `OSC7577_TOKEN` from the environment its tools and MCP servers inherit. `/new` clears the record until the new session is saved. Pi never sends `clear` on exit, because it reports Ctrl+C, SIGHUP and SIGTERM as the same quit; Rex drops the record about 2 seconds after the process exits on its own. Check a pane with `rex block call -b "$REX_BLOCK" program_resume_records`. It needs Rex preview.25 or later.
+Pi does not report for `--no-session`, print, JSON or RPC modes, any launch flag outside `--approve`, `--model`, `--name` and the session pickers, or a Pi outside the managed install. Pi 1.7 has no exception for managed tasks, so the task launch and `subagent_resume` start the agent with an empty `OSC7577_TOKEN`, which stops it from reporting. Without that, Rex restarts a task tab after a reboot as a bare `pi --session <id>` that holds the tab and checkout but is not the task. Managed tasks keep coordinator recovery as their only restart path, so their leases, attestation and ownership checks are unchanged. Every Pi removes `OSC7577_TOKEN` from the environment its tools and MCP servers inherit. `/new` clears the record until the new session is saved. Pi never sends `clear` on exit, because it reports Ctrl+C, SIGHUP and SIGTERM as the same quit; Rex drops the record about 2 seconds after the process exits on its own. Check a pane with `rex block call -b "$REX_BLOCK" program_resume_records`. It needs Rex preview.25 or later.
 
 ### Recovery after a restart
 
@@ -368,20 +369,26 @@ After a power loss or a Rex server restart, run `rex-recover` on the machine tha
 
 - running, by its recorded PID start time and command line
 - unverifiable, stashed, finished, stopped, or owned by another live coordinator: left alone
-- agent gone but its tab or checkout already runs a program other than a shell, such as a `pi` started by hand: left alone until you quit it
+- agent gone but its tab or checkout already runs a program other than a shell: left alone. Stop or stash the task in the coordinator; that closes the tab and ends the program
 - agent gone: sent to the coordinator in one message
 
 The coordinator reads the end of each conversation, tells you whether it had finished, was waiting on you, or was mid-work, and resumes only the tasks you name with `subagent_resume`, which runs its usual ownership, generation, policy and checkout checks. Nothing is resumed, relaunched, published or cleaned up on its own. Running it again does not start a second coordinator and does not resend the same list to the same coordinator. `rex-recover --dry-run` prints the plan and changes nothing.
 
-### Taking over a task from another coordinator
+### Two coordinators
 
-A task owned by another live coordinator is refused everywhere: "Another live coordinator owns this task". When that coordinator keeps running but its task agent has died, `/rex-takeover <name or ID>`, or `rex_task_takeover` when you ask the coordinator to take a task over, moves the task to this coordinator after a confirmation dialog. It refuses unless the recorded agent PID's start time or command line proves the agent gone. A live, unattested or unreadable agent is never taken over, and neither is a task whose stop or dispatch is still pending, an ordinary agent, or a retired one.
+A live coordinator fences only the task agents its own host supervises, which it lists in `~/.rex/tasks/coordinators/<pid>.json`. Every other task of the inbox, such as one whose agent is gone or one it only recorded, can be stopped, stashed, resumed and cleaned up from any coordinator in `~/rex-coord`, and a coordinator adopts the running agents nobody hosts when it starts. A coordinator that never published that file keeps all its tasks fenced.
 
-The old owner must also have published that it can hand tasks over. Every coordinator running this build writes `~/.rex/tasks/coordinators/<pid>.json` with its process start time and the tasks its own agent host still supervises, and removes it on shutdown or reload. A takeover requires that file to match the owner's PID and start time exactly and not to list the task. A coordinator started before this build has no such file, so its tasks cannot be taken over: older code writes task records and drives its supervised agents without checking for a handoff, and nothing can change that from outside. Run `/reload` in that coordinator once; it keeps its agents and tasks, and from then on its tasks can be taken over. A coordinator that exited needs none of this, because normal recovery already reclaims its tasks.
+For the agents an older coordinator still hosts, a newer coordinator says so in one line at startup, naming the tab. `/rex-takeover`, or `rex_task_takeover` when you ask for it, closes the older coordinator after one confirmation dialog and adopts its tasks. Task agents keep running in their own tabs. A task with no running agent stays retained for stop, stash or resume.
 
-The takeover rechecks everything under the task's lock and refuses if the task changed after you confirmed. It keeps the logical identity, generation, policy, tab, session, checkout and logs, moves the checkout lease only when it belongs to that task and to the old owner or a dead process (and puts it back if the task record cannot be written), and records the old owner under `handoff`. It launches nothing. Resume the task afterwards with `subagent_resume`, which runs its normal checks.
+### Tidying up
 
-After the handoff the old coordinator refuses to resume, send to, stop, retire or stash the task, and its task saves, result deliveries, stop confirmations, receipts and messages for it no longer write once the owner has changed.
+`rex-tidy` prints what it would do and changes nothing; `rex-tidy --apply` does it. It is plain code and needs no coordinator:
+
+- it retires a task when its recorded agent PID is proven gone and neither its tab nor its checkout runs a program
+- it removes a checkout under `~/.rex/worktrees` when the branch it is on now has a merged PR, the tree is clean and every commit is in the PR head. This includes checkouts from the old directory layout that have no registry record. Pi logs are archived as cleanup does, the checkout goes to `~/.rex/trash`, and the branch and its commits stay
+- everything else gets one `keep` line with the reason: an active or stashed task, a process in the checkout, uncommitted changes, commits the PR lacks, no PR, or an unmerged PR
+
+It never forces, never deletes a branch and never touches dirty, unpushed, unmerged or running work.
 
 ### Stashed tasks
 
