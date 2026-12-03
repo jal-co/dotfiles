@@ -1,5 +1,15 @@
 {
   "providers": {
+    "claude-bridge": {
+      "modelOverrides": {
+        "claude-fable-5-2": {
+          "contextWindow": 500000
+        },
+        "claude-fable-5-1": {
+          "contextWindow": 500000
+        }
+      }
+    },
     "anthropic": {
       "models": [
         {

@@ -8,7 +8,12 @@ type StreamEvent = { partial?: Message; message?: Message; error?: Message };
 export function withAddedModels<T extends { id: string; name: string; contextWindow?: number }>(models: T[]): T[] {
   const result = [...models];
   for (const added of ADDED) {
-    if (result.some((model) => model.id === added.id)) continue;
+    // Pi's catalog has the model, but the bridge registers ids it has not measured at 200K.
+    const known = result.findIndex((model) => model.id === added.id);
+    if (known !== -1) {
+      result[known] = { ...result[known], name: added.name, contextWindow: added.contextWindow };
+      continue;
+    }
     const index = result.findIndex((model) => model.id === added.from);
     if (index === -1) continue;
     result.splice(index, 0, { ...result[index], id: added.id, name: added.name, contextWindow: added.contextWindow });
@@ -18,11 +23,9 @@ export function withAddedModels<T extends { id: string; name: string; contextWin
 
 export function withLongContextIds<M extends Identified, C, O, E extends StreamEvent>(
   source: (model: M, context: C, options?: O) => AsyncIterable<E>,
-  bridgeModels: Identified[],
 ): (model: M, context: C, options?: O) => AsyncIterable<E> {
-  const native = new Set(bridgeModels.map((model) => model.id));
   return (model, context, options) => {
-    if (native.has(model.id) || !ADDED.some((added) => added.id === model.id)) return source(model, context, options);
+    if (!ADDED.some((added) => added.id === model.id)) return source(model, context, options);
     const bridgeId = model.id + LONG_CONTEXT_SUFFIX;
     const stream = source({ ...model, id: bridgeId }, context, options);
     return (async function* () {

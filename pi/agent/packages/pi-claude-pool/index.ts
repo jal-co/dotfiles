@@ -25,7 +25,7 @@ export default function claudePool(pi: ExtensionAPI): void {
     if (provider !== "claude-bridge" || !config?.streamSimple) {
       throw new Error("Unexpected Claude bridge registration. Review the pinned bridge version before updating.");
     }
-    const source = withLongContextIds(config.streamSimple, config.models ?? []);
+    const source = withLongContextIds(config.streamSimple);
     pi.registerProvider(provider, {
       ...config,
       name: "Claude subscriptions",
