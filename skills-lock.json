@@ -1,0 +1,12 @@
+{
+  "skills": {
+    "fix-layout-shift": {
+      "commit": "cbf285494554afb6fcf8cf8f6be15c47a404e784",
+      "computedHash": "0dad7865400008184c532cfad296a42a281ac6b8c8cbf0df5a35a6cd8cc40cf3",
+      "skillPath": "skills/fix-layout-shift/SKILL.md",
+      "source": "emilkowalski/skills",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}
