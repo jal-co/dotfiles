@@ -22,6 +22,22 @@ export function submitRequest({ origin, action, params }, root = requestRoot()) 
   return request.id;
 }
 
+// Hands a request to the coordinator that will claim it, such as the one running the task's agent, and waits for its answer.
+export async function forwardRequest(request, { root = requestRoot(), claimWait = REQUEST_TTL, runWait = 300_000, pause = 500 } = {}) {
+  const id = submitRequest(request, root);
+  const started = Date.now();
+  for (;;) {
+    const state = requestState(id, root);
+    if (state.state === 'done') return state;
+    if (state.state === 'queued' && Date.now() - started > claimWait) {
+      try { unlinkSync(join(root, `${id}.json`)); } catch (error) { if (error.code !== 'ENOENT') throw error; continue; }
+      return { ok: false, text: `No coordinator picked the request up within ${Math.round(claimWait / 1000)}s; nothing was done. Run /reload in the coordinator that runs the task, or /rex-takeover here.` };
+    }
+    if (Date.now() - started > claimWait + runWait) return { ok: false, text: 'The other coordinator is still working on it; check the task again in a minute.' };
+    await new Promise((resolve) => setTimeout(resolve, pause));
+  }
+}
+
 export function requestState(requestId, root = requestRoot()) {
   const result = join(root, `${requestId}.result.json`);
   if (existsSync(result)) {
@@ -106,8 +122,8 @@ export function duplicateKey({ tool, params }) {
 const POLL_MS = 2000;
 
 export class RequestInbox {
-  constructor({ origin, run, root = requestRoot(), now = Date.now, tasks = () => new TaskStore().list() }) {
-    Object.assign(this, { origin, run, root, now, tasks });
+  constructor({ origin, run, root = requestRoot(), now = Date.now, tasks = () => new TaskStore().list(), elsewhere = () => false }) {
+    Object.assign(this, { origin, run, root, now, tasks, elsewhere });
     this.busy = Promise.resolve();
     this.active = new Set();
   }
@@ -139,6 +155,8 @@ export class RequestInbox {
     let request;
     try { request = JSON.parse(readFileSync(file, 'utf8')); } catch { return undefined; }
     if (request.origin !== this.origin) return undefined;
+    // Left for the coordinator that runs the task's agent, which is the only one that can act on it.
+    if (typeof request.params?.id === 'string' && this.elsewhere(request.params.id)) return undefined;
     const claimed = join(this.root, `${requestId}.claimed`);
     try { renameSync(file, claimed); } catch (error) { if (error.code === 'ENOENT') return undefined; throw error; }
     let job;

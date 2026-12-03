@@ -378,7 +378,7 @@ The coordinator reads the end of each conversation, tells you whether it had fin
 
 A live coordinator fences only the task agents its own host supervises, which it lists in `~/.rex/tasks/coordinators/<pid>.json`. Every other task of the inbox, such as one whose agent is gone or one it only recorded, can be stopped, stashed, resumed and cleaned up from any coordinator in `~/rex-coord`, and a coordinator adopts the running agents nobody hosts when it starts. A coordinator that never published that file keeps all its tasks fenced.
 
-For the agents an older coordinator still hosts, a newer coordinator says so in one line at startup, naming the tab. `/rex-takeover`, or `rex_task_takeover` when you ask for it, closes the older coordinator after one confirmation dialog and adopts its tasks. Task agents keep running in their own tabs. A task with no running agent stays retained for stop, stash or resume.
+For the agents another live coordinator still hosts, you can still ask any coordinator: `subagent_stop`, `rex_task_stash` and `worktree_remove` hand the request to that coordinator through the request inbox and report its answer, and command center requests for such a task are left for it to claim. A newer coordinator also says in one line at startup which tab hosts them. `/rex-takeover`, or `rex_task_takeover` when you ask for it, closes the older coordinator after one confirmation dialog and adopts its tasks. Task agents keep running in their own tabs. A task with no running agent stays retained for stop, stash or resume.
 
 ### Tidying up
 

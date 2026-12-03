@@ -510,6 +510,11 @@ export class RexRecovery {
     }
     return this.adopt();
   }
+  elsewhere(params) {
+    const record = this.store.list().find((row) => row.originCwd === this.originCwd && !row.stopConfirmed && !row.completed
+      && (params.id ? row.id === params.id || row.logicalId === params.id : row.name === params.name));
+    return record && this.otherOwner(record) ? record : undefined;
+  }
   hosted(params) {
     const record = this.store.list().find((row) => row.originCwd === this.originCwd && this.running().has(row.id) && (params.id ? row.id === params.id || row.logicalId === params.id : row.name === params.name));
     const other = record && this.otherOwner(record);

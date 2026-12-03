@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { duplicateKey, orphanResults, parseRequest, RequestInbox, requestState, REQUEST_TTL, submitRequest } from '../src/requests.ts';
+import { duplicateKey, forwardRequest, orphanResults, parseRequest, RequestInbox, requestState, REQUEST_TTL, submitRequest } from '../src/requests.ts';
 
 const fixture = () => {
   const root = mkdtempSync(join(tmpdir(), 'rex-requests-'));
@@ -193,4 +193,30 @@ test('a stash request reaches the coordinator once as a stash of that task', asy
   assert.deepEqual(requestState(id, root), { state: 'done', ok: true, text: 'Stashing plt-4' });
   assert.equal(duplicateKey({ tool: 'stash', params: { id: 'task-1' } }), 'task:task-1');
   await inbox.close();
+});
+
+test('a request for a task another coordinator runs is left for that coordinator', async () => {
+  const { root } = fixture();
+  const ran = [];
+  const other = new RequestInbox({ root, origin: '/coord', tasks, elsewhere: (id) => id === 'task-1', run: async (tool) => { ran.push(['other', tool]); return { ok: true, text: 'ran' }; } });
+  const owner = new RequestInbox({ root, origin: '/coord', tasks, run: async (tool) => { ran.push(['owner', tool]); return { ok: true, text: 'ran' }; } });
+  const id = submitRequest({ origin: '/coord', action: 'stop', params: { id: 'task-1' } }, root);
+  await other.scan();
+  assert.deepEqual(requestState(id, root), { state: 'queued' });
+  await owner.scan();
+  assert.deepEqual(ran, [['owner', 'subagent_stop']]);
+  await other.close(); await owner.close();
+});
+
+test('forwarding waits for the answer, and withdraws a request nobody picks up', async () => {
+  const { root } = fixture();
+  const owner = new RequestInbox({ root, origin: '/coord', tasks, run: async () => ({ ok: true, text: 'Stopped task-1.' }) });
+  const answered = forwardRequest({ origin: '/coord', action: 'stop', params: { id: 'task-1' } }, { root, pause: 5 });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  await owner.scan();
+  assert.deepEqual(await answered, { state: 'done', ok: true, text: 'Stopped task-1.' });
+  await owner.close();
+  const unanswered = await forwardRequest({ origin: '/coord', action: 'stop', params: { id: 'task-1' } }, { root, pause: 5, claimWait: 20 });
+  assert.match(unanswered.text, /^No coordinator picked the request up/);
+  assert.deepEqual(readdirSync(root).filter((name) => name.endsWith('.json')), []);
 });

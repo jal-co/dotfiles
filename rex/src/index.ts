@@ -15,7 +15,7 @@ import { processBirth, TaskStore } from './tasks.ts';
 import { registerPullRequests } from './pull-requests.ts';
 import { TaskHistory } from './history.ts';
 import { RexRecovery } from './recovery.ts';
-import { RequestInbox, requestRoot } from './requests.ts';
+import { forwardRequest, RequestInbox, requestRoot } from './requests.ts';
 import { workerIdle } from './hosts.ts';
 import { cleanupTask, forceCleanupTask } from './cleanup.ts';
 import { registerWork } from './work-tool.ts';
@@ -90,8 +90,16 @@ export default async function rexAgents(pi: ExtensionAPI) {
   const toolText = (result) => result.content.map((part) => part.text ?? '').join(' ').trim();
   const callTool = (name, params, ctx) => wrappedTools.get(name).execute(randomUUID(), params, new AbortController().signal, () => {}, ctx);
   const capacity = () => persistentConfig.loadPersistentConfig(configPaths.getSubagentsConfigDir(), configPaths.getSubagentsConfigExamplePath()).maxAgents;
+  // A task whose agent another live coordinator runs is handed to that coordinator, so Justin can ask any coordinator.
+  const forwarded = async (action, params, task = recovery?.elsewhere(params)) => {
+    if (!task) return undefined;
+    const done = await forwardRequest({ origin: recovery.originCwd, action, params: { ...params, id: task.id } });
+    return { ok: done.ok, text: `${task.name} runs under the coordinator in process ${task.owner.pid}, which did this: ${done.text}` };
+  };
   const stash = async (params, ctx) => {
     if (!recovery) throw new Error('Rex task recovery is disabled; tasks cannot be stashed.');
+    const moved = await forwarded('stash', params);
+    if (moved) return moved;
     const task = recovery.stash(params);
     let result;
     try {
@@ -339,6 +347,13 @@ export default async function rexAgents(pi: ExtensionAPI) {
             if (!approvedRemovals.delete(params.target) && (!ctx.hasUI || !await ctx.ui.confirm('Remove Rex worktree?', `Remove ${params.target}? Dirty checkouts and active agents block cleanup. Branches and commits remain. Preservation commits require preserve:true; ignored files are not committed.`))) {
               throw new Error('Rex worktree removal was not confirmed. Nothing removed.');
             }
+            const path = worktrees.records().find((record) => !record.removed && [record.path, record.branch, record.workspaceId].includes(params.target))?.path;
+            const task = path && recovery && new TaskStore().list().map((row) => recovery.elsewhere({ id: row.id })).find((row) => row?.worktree === path);
+            const moved = task && await forwarded('cleanup', { checkout: path, preserve: params.preserve === true }, task);
+            if (moved) {
+              if (!moved.ok) throw new Error(moved.text);
+              return { content: [{ type: 'text', text: moved.text }], details: moved };
+            }
             const result = await worktrees.exclusive(async () => {
               const matches = worktrees.records().filter((record) => !record.removed && [record.path, record.branch, record.workspaceId].includes(params.target));
               if (matches.length !== 1) throw new Error('Cleanup requires one exact managed checkout so its Pi history can be retained.');
@@ -368,6 +383,11 @@ export default async function rexAgents(pi: ExtensionAPI) {
             recovery.assertNew(params, params.persistent ? capacity() : undefined);
           }
           if (tool.name === 'subagent_stop') {
+            const moved = await forwarded('stop', params);
+            if (moved) {
+              if (!moved.ok) throw new Error(moved.text);
+              return { content: [{ type: 'text', text: moved.text }], details: moved };
+            }
             const retired = recovery?.retire(params);
             if (retired) return { content: [{ type: 'text', text: `Task "${retired.name}" retired. ${retired.reason}. Its capacity is free; logs and checkout are retained.` }], details: retired };
           }
@@ -469,6 +489,7 @@ export default async function rexAgents(pi: ExtensionAPI) {
     void inbox?.close();
     inbox = new RequestInbox({
       origin: ctx.cwd,
+      elsewhere: (id) => Boolean(recovery?.elsewhere({ id })),
       run: async (name, params) => {
         if (name === 'message') {
           pi.sendUserMessage(params.message, { deliverAs: 'followUp' });

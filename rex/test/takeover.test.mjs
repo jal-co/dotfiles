@@ -164,3 +164,15 @@ test('a coordinator publishes the tasks it supervises and withdraws the file on 
   f.self.close();
   assert.equal(existsSync(file), false);
 });
+
+test('elsewhere names a task only while another live coordinator runs its agent', () => {
+  const f = fixture({ agent: 'agent' });
+  publishSupport(f.store, FORMER, { hosted: ['run-a'] });
+  assert.equal(f.self.elsewhere({ name: 'fixture' }).owner.pid, 111);
+  publishSupport(f.store, FORMER, { hosted: [] });
+  assert.equal(f.self.elsewhere({ name: 'fixture' }), undefined);
+  publishSupport(f.store, FORMER, { hosted: ['run-a'] });
+  delete f.births[111];
+  assert.equal(f.self.elsewhere({ id: 'run-a' }), undefined);
+  f.self.close();
+});

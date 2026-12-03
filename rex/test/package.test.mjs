@@ -76,7 +76,7 @@ test('reload picks up recovery methods added after the module was already loaded
   const entry = join(source, 'index.ts');
   const module = join(source, 'recovery.ts');
   writeFileSync(entry, readFileSync(join(root, 'src/index.ts')));
-  writeFileSync(module, 'export class RexRecovery { start() {} close() {} }');
+  writeFileSync(module, 'export class RexRecovery { start() {} close() {} elsewhere() {} }');
   const tasks = join(source, 'tasks.ts');
   const initialTasks = 'export class TaskStore {} export const processBirth = () => "fixture-birth";';
   writeFileSync(tasks, initialTasks);
@@ -102,7 +102,7 @@ test('reload picks up recovery methods added after the module was already loaded
   const firstInbox = globalThis[slot];
   assert.equal(firstInbox.closed, undefined);
   writeFileSync(tasks, initialTasks + ' export const agentIdentityFile = () => "updated-module";');
-  writeFileSync(module, 'import { agentIdentityFile } from "./tasks.ts"; export class RexRecovery { start() {} close() {} retire() { return { name: "upgrade-fixture", status: "stopped", reason: agentIdentityFile() }; } }');
+  writeFileSync(module, 'import { agentIdentityFile } from "./tasks.ts"; export class RexRecovery { start() {} close() {} elsewhere() {} retire() { return { name: "upgrade-fixture", status: "stopped", reason: agentIdentityFile() }; } }');
   const second = await load();
   assert.equal(firstInbox.closed, true);
   assert.notEqual(globalThis[slot], firstInbox);
