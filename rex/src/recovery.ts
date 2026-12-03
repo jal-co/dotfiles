@@ -8,6 +8,9 @@ import { agentIdentityFile, boundedSummary, cwdHolders, sessionCwd, processBirth
 import { leaseAlive } from './worktrees.ts';
 
 const quote = (value) => `'${String(value).replaceAll("'", "'\\''")}'`;
+// Pi 1.7 reports `pi --session <id>` to Rex for program resume when it finds this token. A task agent restarted
+// that way after a reboot has no task environment, so it holds the tab and checkout without being the task.
+export const NO_PROGRAM_RESUME = 'OSC7577_TOKEN=';
 const sameOwner = (a, b) => a.pid === b.pid && a.birth === b.birth;
 
 export class RexRecovery {
@@ -64,6 +67,17 @@ export class RexRecovery {
     let value;
     try { value = JSON.parse(readFileSync(this.capabilityFile(owner.pid), 'utf8')); } catch { return undefined; }
     return value?.version === 1 && value.takeover === 1 && Boolean(owner.birth) && sameOwner(value, owner) && Array.isArray(value.hosted) ? value : undefined;
+  }
+  where(owner) {
+    const fallback = `process ${owner.pid}`;
+    try {
+      const block = /(?:^|\0)REX_BLOCK=([^\0]+)/.exec(readFileSync(`/proc/${owner.pid}/environ`, 'utf8'))?.[1];
+      const tab = (this.provider.json(['session', 'inspect', owner.session, '--json']).windows ?? [])
+        .find((window) => window.layers.some((layer) => layer.blocks.some((entry) => entry.block_id === block)));
+      return tab ? `the "${tab.label}" tab (${fallback})` : fallback;
+    } catch {
+      return fallback;
+    }
   }
   owned(record) {
     return sameOwner(record.owner, this.owner);
@@ -133,10 +147,8 @@ export class RexRecovery {
   claim(record) {
     return this.store.exclusive(record.id, () => {
       const current = this.store.read(record.id);
-      if (!this.owned(current)) {
-        const stamp = this.birth(current.owner.pid);
-        if (stamp && (!current.owner.birth || stamp === current.owner.birth)) throw new Error('Another live coordinator owns this task');
-      }
+      const rival = this.otherOwner(current);
+      if (rival) throw new Error(rival);
       this.checkPolicy(current);
       this.attest(current);
       const alive = this.identity(current);
@@ -145,7 +157,7 @@ export class RexRecovery {
         const checkout = this.worktrees.records().find((row) => !row.removed && row.path === current.worktree);
         if (!checkout || checkout.lease?.runId !== current.id) throw new Error('Worktree ownership no longer matches this task');
         this.worktrees.verify(checkout);
-        if (checkout.lease.pid !== this.owner.pid && leaseAlive(checkout.lease, { birth: this.birth })) throw new Error('Another coordinator holds the worktree lease');
+        if (checkout.lease.pid !== this.owner.pid && !sameOwner(checkout.lease, current.owner) && leaseAlive(checkout.lease, { birth: this.birth })) throw new Error('Another coordinator holds the worktree lease');
         checkout.lease = { ...checkout.lease, pid: this.owner.pid, birth: this.owner.birth };
         this.worktrees.save(checkout);
       }
@@ -160,9 +172,12 @@ export class RexRecovery {
     this.capture();
     for (const record of this.store.list().filter((row) => row.originCwd === this.originCwd)) {
       this.provider.sessions.add(surfaceTarget(record.surface).session);
-      if (this.flags.recovery && !this.running().has(record.id) && !record.stopConfirmed && !record.completed) {
+      if (this.flags.recovery && !this.running().has(record.id) && !record.stopConfirmed && !record.completed && !this.otherOwner(record)) {
         try { this.claim(record); } catch (error) { this.notify(`${record.name}: ${String(error)}`); }
       }
+    }
+    for (const { owner, names } of this.fenced()) {
+      this.notify(`${names.join(', ')} ${names.length === 1 ? 'runs' : 'run'} under the older coordinator in ${this.where(owner)}. Work on ${names.length === 1 ? 'it' : 'them'} there, or run /rex-takeover here to close that coordinator and move ${names.length === 1 ? 'it' : 'them'} here.`);
     }
     this.observe();
     this.events = spawn(rexBinary(), ['--autostart=false', 'do', fileURLToPath(new URL('./recovery-events.lua', import.meta.url)), '--all', '--fail-fast'], { stdio: ['ignore', 'pipe', 'pipe'] });
@@ -427,10 +442,8 @@ export class RexRecovery {
     return this.store.exclusive(record.id, () => {
       const current = this.store.read(record.id);
       if (current.surface !== record.surface || current.sessionFile !== record.sessionFile) throw new Error('Task binding changed during stop verification');
-      if (!this.owned(current)) {
-        const stamp = this.birth(current.owner.pid);
-        if (stamp && (!current.owner.birth || stamp === current.owner.birth)) throw new Error('Another live coordinator owns this task');
-      }
+      const rival = this.otherOwner(current);
+      if (rival) throw new Error(rival);
       this.checkPolicy(current);
       const confirmed = this.exitEvidence(current);
       if (confirmed.state !== 'crashed') throw new Error(`Agent process exit is no longer confirmed (${confirmed.reason}); nothing was retired`);
@@ -448,89 +461,59 @@ export class RexRecovery {
       this.view.delete(current.id);
       this.liveness.delete(current.id);
       this.releaseLease(current);
+      const stray = this.stray(current);
       this.closeTab(current);
-      return { id: current.id, name: current.name, status: 'retired', facts: { logicalId: current.logicalId }, sessionFile: current.sessionFile, reason: current.reason };
+      return { id: current.id, name: current.name, status: 'retired', facts: { logicalId: current.logicalId }, sessionFile: current.sessionFile,
+        reason: stray ? `${current.reason}. Closing its tab ended ${stray}, which Rex had restarted there outside the task` : current.reason };
     });
   }
   otherOwner(record) {
     if (this.owned(record)) return undefined;
     const stamp = this.birth(record.owner.pid);
-    return stamp && (!record.owner.birth || stamp === record.owner.birth) ? `Another live coordinator (process ${record.owner.pid}) owns ${record.name}` : undefined;
+    if (!stamp || (record.owner.birth && stamp !== record.owner.birth)) return undefined;
+    // A live coordinator fences only the agents its own host still supervises. Its other records are free for any coordinator of the inbox, so an old tab never locks tasks.
+    const support = this.support(record.owner);
+    return support && !support.hosted.includes(record.id) ? undefined : `Another live coordinator (process ${record.owner.pid}) owns ${record.name}`;
+  }
+  fenced() {
+    const rivals = new Map();
+    for (const record of this.store.list()) {
+      if (record.originCwd !== this.originCwd || record.stopConfirmed || record.completed || !this.otherOwner(record)) continue;
+      if (!rivals.has(record.owner.pid)) rivals.set(record.owner.pid, { owner: record.owner, names: [] });
+      rivals.get(record.owner.pid).names.push(record.name);
+    }
+    return [...rivals.values()];
+  }
+  adopt() {
+    const lines = [];
+    for (const record of this.store.list().filter((row) => row.originCwd === this.originCwd && !row.stopConfirmed && !row.completed && !this.owned(row) && !this.running().has(row.id))) {
+      try {
+        this.claim(record);
+        lines.push(`${record.name}: adopted with its running agent`);
+      } catch (error) {
+        if (this.otherOwner(record)) throw error;
+        lines.push(`${record.name}: no running agent to adopt (${error.message}); stop, stash or resume it from here`);
+      }
+    }
+    this.observe();
+    for (const record of this.store.list()) this.schedule(record.id, true);
+    return lines;
+  }
+  async supersede(rivals, { signal = process.kill, wait = 15_000, pause = 250 } = {}) {
+    for (const { owner } of rivals) if (this.birth(owner.pid) === owner.birth) signal(owner.pid, 'SIGTERM');
+    const deadline = Date.now() + wait;
+    for (const { owner } of rivals) {
+      while (this.birth(owner.pid) === owner.birth) {
+        if (Date.now() > deadline) throw new Error(`The coordinator in process ${owner.pid} has not exited after ${Math.round(wait / 1000)}s, so its tasks were not moved. Close its tab and run /rex-takeover again.`);
+        await new Promise((resolve) => setTimeout(resolve, pause));
+      }
+    }
+    return this.adopt();
   }
   hosted(params) {
     const record = this.store.list().find((row) => row.originCwd === this.originCwd && this.running().has(row.id) && (params.id ? row.id === params.id || row.logicalId === params.id : row.name === params.name));
     const other = record && this.otherOwner(record);
     return other ? new Error(`${other} since a takeover; this coordinator no longer controls it. Nothing was changed.`) : undefined;
-  }
-  takeoverTarget(params) {
-    const matches = this.store.list().filter((row) => row.originCwd === this.originCwd && !row.completed && (!row.stopConfirmed || row.stashed) && (params.id ? row.id === params.id || row.logicalId === params.id : row.name === params.name));
-    if (matches.length > 1) throw new Error('Task name is ambiguous; use its exact ID. Nothing changed.');
-    if (!matches.length) throw new Error(`No retained task matches ${params.id ?? params.name}. Nothing changed.`);
-    return matches[0];
-  }
-  takeoverEvidence(record) {
-    if (this.running().has(record.id) || this.owned(record)) throw new Error(`Task "${record.name}" already belongs to this coordinator. Nothing changed.`);
-    if (!this.otherOwner(record)) throw new Error(`The coordinator that owned "${record.name}" (process ${record.owner.pid}) has exited, so no takeover is needed. Use subagent_resume or subagent_stop.`);
-    const support = this.support(record.owner);
-    if (!support) throw new Error(`The coordinator in process ${record.owner.pid} runs Rex code that cannot hand tasks over safely. Run /reload in that coordinator once, then take "${record.name}" over. Nothing changed.`);
-    if (support.hosted.includes(record.id)) throw new Error(`The coordinator in process ${record.owner.pid} still supervises "${record.name}" as a running agent. Stop it there instead. Nothing changed.`);
-    if (!record.persistent) throw new Error(`Task "${record.name}" is not a persistent specialist; only those can be taken over. Nothing changed.`);
-    if (record.stopRequested && !record.stopConfirmed) throw new Error(`A stop of "${record.name}" is pending in its coordinator. Nothing changed.`);
-    if (record.dispatching) throw new Error(`A dispatch to "${record.name}" may be in flight. Nothing changed.`);
-    this.checkPolicy(record);
-    this.attest(record);
-    if (!record.identity?.pid || !record.identity.birth) throw new Error(`"${record.name}" has no process attestation, so its agent cannot be proven gone. Nothing changed.`);
-    let probe;
-    try { probe = probeProcess(record.identity, { birth: this.birth, command: this.command }); } catch (error) { probe = { state: 'unknown', reason: String(error) }; }
-    if (probe.state !== 'crashed') throw new Error(`The agent of "${record.name}" is ${probe.state === 'alive' ? 'still running' : 'not proven gone'} (${probe.reason}). Nothing changed.`);
-    return { reason: probe.reason, checkout: this.takeoverCheckout(record) };
-  }
-  takeoverCheckout(record) {
-    if (!record.worktree) return undefined;
-    const matches = this.worktrees.records().filter((row) => !row.removed && row.path === record.worktree);
-    if (matches.length !== 1) throw new Error(`The checkout of "${record.name}" is not one managed worktree. Nothing changed.`);
-    const [checkout] = matches;
-    this.worktrees.verify(checkout);
-    const other = this.store.list().find((row) => row.id !== record.id && row.worktree === record.worktree && !row.stopConfirmed && !row.completed);
-    if (other) throw new Error(`Task "${other.name}" uses the checkout of "${record.name}". Nothing changed.`);
-    const { lease } = checkout;
-    if (lease && (lease.runId !== record.id || (!sameOwner(lease, record.owner) && leaseAlive(lease, { birth: this.birth })))) {
-      throw new Error(`Another task or process holds the checkout lease of "${record.name}". Nothing changed.`);
-    }
-    return checkout;
-  }
-  takeover(confirmed) {
-    return this.store.exclusive(confirmed.id, () => {
-      const current = this.store.read(confirmed.id);
-      if (!current || !sameOwner(current.owner, confirmed.owner) || Boolean(current.stopConfirmed) !== Boolean(confirmed.stopConfirmed)
-        || ['surface', 'sessionFile', 'logicalId', 'generationId', 'policyHash'].some((key) => current[key] !== confirmed[key])) {
-        throw new Error(`Task "${confirmed.name}" changed after the takeover was confirmed. Nothing changed.`);
-      }
-      const { reason, checkout } = this.takeoverEvidence(current);
-      const lease = checkout?.lease;
-      if (lease) {
-        checkout.lease = { ...lease, pid: this.owner.pid, birth: this.owner.birth };
-        this.worktrees.save(checkout);
-      }
-      const from = current.owner;
-      current.owner = this.owner;
-      current.handoff = { from, at: Date.now(), evidence: reason };
-      current.reason = `Taken over from coordinator process ${from.pid} after its agent exited: ${reason}`;
-      delete current.failure;
-      current.updatedAt = Date.now();
-      try { this.store.write(current); } catch (error) {
-        if (lease) {
-          checkout.lease = lease;
-          this.worktrees.save(checkout);
-        }
-        throw error;
-      }
-      this.recovered.add(current.id);
-      this.liveness.delete(current.id);
-      this.observe();
-      this.schedule(current.id);
-      return { id: current.id, name: current.name, status: 'taken_over', from, sessionFile: current.sessionFile, surface: current.surface, worktree: current.worktree, reason: current.reason };
-    });
   }
   forceEvidence(params) {
     const record = this.resolve(params, true);
@@ -578,6 +561,15 @@ export class RexRecovery {
       this.releaseLease(current);
       return { id: current.id, name: current.name, status: confirmed ? 'retired' : 'detached', reason: current.reason, tab: confirmed ? this.closeIdleTab(current) : undefined };
     });
+  }
+  stray(record) {
+    try {
+      const { foreground } = this.provider.process(record.surface);
+      if (!foreground || (['zsh', 'bash', 'fish', 'sh'].includes(foreground.name) && foreground.argv0?.startsWith('-'))) return undefined;
+      return `${foreground.name ?? 'a program'} (process ${foreground.pid})`;
+    } catch {
+      return undefined;
+    }
   }
   closeIdleTab(record) {
     try {
@@ -652,7 +644,7 @@ export class RexRecovery {
     if (probe.state === 'unknown') throw new Error(`Task "${record.name}" liveness cannot be established (${probe.reason}); nothing was resumed`);
     if (record.stopConfirmed && !record.stashed) throw new Error(`Task "${record.name}" was stopped and its tab closed; launch a new task instead`);
     const other = this.otherOwner(record);
-    if (other) throw new Error(`${other}; nothing was resumed. If its agent has exited, Justin can move the task here with /rex-takeover.`);
+    if (other) throw new Error(`${other}; nothing was resumed. Justin can close that coordinator and move its tasks here with /rex-takeover.`);
     const stashed = Boolean(record.stopConfirmed && record.stashed);
     if (stashed) {
       if (record.persistent) this.assertCapacity(capacity);
@@ -666,10 +658,8 @@ export class RexRecovery {
     return this.store.exclusive(record.id, () => {
       const current = this.store.read(record.id);
       if (current.surface !== record.surface || current.sessionFile !== record.sessionFile) throw new Error(`Task binding changed while resuming; nothing was resumed. Close the new tab ${target} if it is unused`);
-      if (!this.owned(current)) {
-        const stamp = this.birth(current.owner.pid);
-        if (stamp && (!current.owner.birth || stamp === current.owner.birth)) throw new Error('Another live coordinator owns this task');
-      }
+      const rival = this.otherOwner(current);
+      if (rival) throw new Error(rival);
       const policy = this.checkPolicy(current);
       if (this.exitEvidence(current).state !== 'crashed') throw new Error('Agent process exit is no longer confirmed; nothing was resumed');
       if (Boolean(current.stopConfirmed && current.stashed) !== stashed) throw new Error(`Task "${current.name}" changed while resuming; nothing was resumed`);
@@ -686,7 +676,7 @@ export class RexRecovery {
       const autoExit = !current.persistent;
       const tools = this.launch.toolAllowlist(policy.tools?.join(','), autoExit);
       const env = [
-        `PI_HERDR_AGENTS_SESSION=${quote(current.sessionFile)}`, 'PI_REX_AGENT=1',
+        `PI_HERDR_AGENTS_SESSION=${quote(current.sessionFile)}`, 'PI_REX_AGENT=1', NO_PROGRAM_RESUME,
         ...(process.env.PI_CODING_AGENT_DIR ? [`PI_CODING_AGENT_DIR=${quote(process.env.PI_CODING_AGENT_DIR)}`] : []),
         ...(policy.deniedTools?.length ? [`PI_DENY_TOOLS=${quote(policy.deniedTools.join(','))}`] : []),
         `PI_SUBAGENT_NAME=${quote(current.name)}`, `PI_SUBAGENT_AUTO_EXIT=${autoExit ? 1 : 0}`,

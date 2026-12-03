@@ -106,32 +106,31 @@ export default async function rexAgents(pi: ExtensionAPI) {
       return { content: [{ type: 'text', text: result.text }], details: result };
     },
   });
-  const takeover = async (params, ctx) => {
+  const takeover = async (ctx) => {
     if (!recovery) throw new Error('Rex task recovery is disabled, so task processes cannot be checked; nothing was taken over.');
     const active = recovery;
-    const task = active.takeoverTarget(params);
-    const { reason } = active.takeoverEvidence({ ...task });
-    const question = `Move "${task.name}" from the coordinator in process ${task.owner.pid}${task.owner.session ? ` (${task.owner.session})` : ''} to this one? Its agent is gone: ${reason}. The session, generation, tab, checkout and logs stay as they are and nothing is launched; resume it afterwards with subagent_resume. That coordinator has published that it runs takeover-aware Rex code and no longer supervises the task, so it keeps running and refuses further changes to it.`;
-    if (!ctx.hasUI || !await ctx.ui.confirm('Take over Rex task?', question)) throw new Error('Rex task takeover was not confirmed. Nothing changed.');
-    return active.takeover(task);
+    const rivals = active.fenced();
+    if (rivals.length) {
+      const question = `Close ${rivals.map(({ owner, names }) => `the coordinator in ${active.where(owner)}, which runs ${names.join(', ')}`).join(' and ')}, and move every task to this coordinator? Running task agents keep running in their tabs and are adopted here; sessions, checkouts and logs stay.`;
+      if (!ctx.hasUI || !await ctx.ui.confirm('Take over from the older coordinator?', question)) throw new Error('Rex takeover was not confirmed. Nothing changed.');
+    }
+    const lines = await active.supersede(rivals);
+    return lines.length ? lines.join('\n') : 'Every task of this inbox already belongs to this coordinator.';
   };
-  const takenOver = (result) => `Task "${result.name}" now belongs to this coordinator. ${result.reason}. Nothing was launched; resume it with subagent_resume and session ${result.sessionFile}.`;
   pi.registerTool({
-    name: 'rex_task_takeover', label: 'Take over task',
-    description: 'Move a retained Rex task from another live coordinator to this one, only when Justin explicitly asks for a takeover. He confirms it in a dialog. Refused unless the task agent is proven gone by its recorded PID start time and command line; a live or unverifiable agent is never taken over. Launches nothing and keeps the session, generation, tab, checkout and logs; resume the task afterwards with subagent_resume. "Another live coordinator owns this task" alone is not a request to take it over.',
-    parameters: Type.Object({ id: Type.Optional(Type.String()), name: Type.Optional(Type.String()) }),
-    async execute(_id, params, _signal, _update, ctx) {
-      const result = await takeover(params, ctx);
-      return { content: [{ type: 'text', text: takenOver(result) }], details: result };
+    name: 'rex_task_takeover', label: 'Take over tasks',
+    description: 'Make this coordinator the only one for its inbox, only when Justin explicitly asks for a takeover: close every older coordinator that still supervises running task agents (he confirms in a dialog) and adopt all tasks here. Task agents keep running in their tabs; sessions, checkouts and logs stay. Tasks whose agent is already gone need no takeover: stop, stash or resume them directly.',
+    parameters: Type.Object({}),
+    async execute(_id, _params, _signal, _update, ctx) {
+      const text = await takeover(ctx);
+      return { content: [{ type: 'text', text }], details: { text } };
     },
   });
   pi.registerCommand('rex-takeover', {
-    description: 'Take over a task from another live coordinator once its agent has exited: /rex-takeover <task name or ID>',
-    handler: async (args, ctx) => {
-      const target = args.trim();
+    description: 'Close older coordinators of this inbox and move their tasks here',
+    handler: async (_args, ctx) => {
       try {
-        const byId = recovery?.store.list().some((row) => row.id === target || row.logicalId === target);
-        ctx.ui.notify(takenOver(await takeover(byId ? { id: target } : { name: target }, ctx)), 'info');
+        ctx.ui.notify(await takeover(ctx), 'info');
       } catch (error) {
         ctx.ui.notify(error instanceof Error ? error.message : String(error), 'error');
       }
@@ -314,7 +313,7 @@ export default async function rexAgents(pi: ExtensionAPI) {
       const description = tool.name === 'subagent'
         ? 'Launch a Pi task agent in its own tab within the repository Rex session. Use worktree:{branch,base?} for isolated code changes. Reuse the same task branch and tab; never start a second writer. Set persistent:true and interactive:true for follow-ups. Approved implementation authorizes dispatch without another permission question. Results arrive automatically; never poll or invent results. Keep task tabs and checkouts after completion. Cleanup needs separate user approval.'
         : tool.name === 'subagent_stop'
-          ? 'Gracefully stop a persistent specialist and close its tab. When the recorded agent process is confirmed gone (start time and command line no longer match), retire the task instead: clear its binding and lease and free its capacity, even if it was never reattached. Logs and checkouts stay. Live or unverifiable processes are never retired.'
+          ? 'Gracefully stop a persistent specialist and close its tab. When the recorded agent process is confirmed gone (start time and command line no longer match), retire the task instead: clear its binding and lease and free its capacity, even if it was never reattached. Logs and checkouts stay. A program Rex restarted in that tab after a reboot is not the task agent and ends with the tab. Live or unverifiable task agents are never retired.'
           : tool.name === 'subagent_send'
             ? `${tool.description.replaceAll('Herdr', 'Rex').replaceAll('herdr', 'Rex')} A specialist that is mid-turn accepts one queued follow-up, delivered when its current turn ends; a second is rejected.`
             : tool.name === 'subagent_resume'

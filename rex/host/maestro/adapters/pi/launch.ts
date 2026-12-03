@@ -886,6 +886,9 @@ function buildPiCommand(
 			);
 		}
 		env.push("PI_REX_AGENT=1");
+		// Empty, so Pi 1.7 does not report `pi --session <id>` for Rex program resume: a task agent restarted that
+		// way after a reboot has no task environment and holds the tab and checkout without being the task.
+		env.push("OSC7577_TOKEN=");
 		env.push(`PI_SUBAGENT_NAME=${shellQuote(request.name)}`);
 		if (request.agent)
 			env.push(`PI_SUBAGENT_AGENT=${shellQuote(request.agent)}`);
@@ -1056,6 +1059,7 @@ async function launchResumedPiSubagent(
 
 		const env = [
 			"PI_REX_AGENT=1",
+			"OSC7577_TOKEN=",
 			...(process.env.PI_CODING_AGENT_DIR
 				? [`PI_CODING_AGENT_DIR=${shellQuote(process.env.PI_CODING_AGENT_DIR)}`]
 				: []),
