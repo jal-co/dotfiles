@@ -156,7 +156,7 @@ export class RequestInbox {
     try { request = JSON.parse(readFileSync(file, 'utf8')); } catch { return undefined; }
     if (request.origin !== this.origin) return undefined;
     // Left for the coordinator that runs the task's agent, which is the only one that can act on it.
-    if (typeof request.params?.id === 'string' && this.elsewhere(request.params.id)) return undefined;
+    if (this.elsewhere(request.params?.id)) return undefined;
     const claimed = join(this.root, `${requestId}.claimed`);
     try { renameSync(file, claimed); } catch (error) { if (error.code === 'ENOENT') return undefined; throw error; }
     let job;

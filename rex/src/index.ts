@@ -489,7 +489,7 @@ export default async function rexAgents(pi: ExtensionAPI) {
     void inbox?.close();
     inbox = new RequestInbox({
       origin: ctx.cwd,
-      elsewhere: (id) => Boolean(recovery?.elsewhere({ id })),
+      elsewhere: (id) => Boolean(id && recovery?.elsewhere({ id })),
       run: async (name, params) => {
         if (name === 'message') {
           pi.sendUserMessage(params.message, { deliverAs: 'followUp' });
