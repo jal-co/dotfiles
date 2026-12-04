@@ -1,19 +1,22 @@
 #!/usr/bin/env node
 /**
  * Format existing local screenshots or recordings for a GitHub PR body.
- * Browser operation belongs to agent-browser; this script only owns the
- * deterministic attachment markup and marker replacement contract.
+ * Browser operation belongs to agent-browser; this script owns the
+ * deterministic attachment markup, the ghost and flip for each changed pair,
+ * the marker replacement contract, and the pre-publish --check.
  */
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { extname, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { decodePng, ghostDiff } from "./ghost-diff.mjs";
 
 export const MARKER_START = "<!-- before-and-after:start -->";
 export const MARKER_END = "<!-- before-and-after:end -->";
 
 const IMAGE_EXTENSIONS = new Set([".gif", ".jpeg", ".jpg", ".png", ".webp"]);
 const VIDEO_EXTENSIONS = new Set([".mp4", ".mov", ".webm"]);
+const NO_CHANGE = "No visible change";
 
 export function mediaKind(file) {
   const extension = extname(file).toLowerCase();
@@ -48,6 +51,31 @@ export function buildPairs({ before = [], after = [], labels = [], beforeAlts = 
   }));
 }
 
+export function addMoved(pairs, cwd = process.cwd()) {
+  for (const pair of pairs) {
+    if (!pair.before || mediaKind(pair.after) !== "image" || extname(pair.after).toLowerCase() !== ".png") continue;
+    const before = readFileSync(resolve(cwd, pair.before));
+    const after = readFileSync(resolve(cwd, pair.after));
+    const result = before.equals(after) ? undefined : ghostDiff(decodePng(before), decodePng(after));
+    if (!result) {
+      pair.moved = null;
+      continue;
+    }
+    const stem = pair.after.slice(0, -extname(pair.after).length);
+    pair.moved = { ghost: `${stem}-ghost.png`, flip: `${stem}-flip.gif` };
+    writeFileSync(resolve(cwd, pair.moved.ghost), result.ghost);
+    writeFileSync(resolve(cwd, pair.moved.flip), result.flip);
+  }
+  return pairs;
+}
+
+function movedCells(pair, cwd) {
+  if (pair.moved === undefined) return [];
+  if (pair.moved === null) return [NO_CHANGE, ""];
+  const name = pair.afterAlt ?? `After${heading(pair.label)}`;
+  return [imageRef(pair.moved.ghost, `What moved: ${name}`, cwd), imageRef(pair.moved.flip, `Old and new: ${name}`, cwd)];
+}
+
 function heading(label) {
   return label ? ` (${label})` : "";
 }
@@ -72,10 +100,12 @@ function githubAttachmentUrl(value) {
 function renderImagePair(pair, cwd, lines) {
   const suffix = heading(pair.label);
   if (pair.before) {
+    const moved = movedCells(pair, cwd);
+    const extra = moved.length ? [" What moved |", " Old ⇄ New |"] : [];
     lines.push(
-      `| Before${suffix} | After${suffix} |`,
-      "|:---:|:---:|",
-      `| ${imageRef(pair.before, pair.beforeAlt ?? "Before", cwd)} | ${imageRef(pair.after, pair.afterAlt ?? "After", cwd)} |`,
+      `| Before${suffix} | After${suffix} |${extra.join("")}`,
+      `|:---:|:---:|${":---:|".repeat(extra.length)}`,
+      `| ${[imageRef(pair.before, pair.beforeAlt ?? "Before", cwd), imageRef(pair.after, pair.afterAlt ?? "After", cwd), ...moved].join(" | ")} |`,
       "",
     );
   } else {
@@ -94,9 +124,12 @@ function renderImageGrid(pairs, cwd, lines) {
     lines.push(`| Preview | ${pairs.map((pair) => imageRef(pair.after, pair.afterAlt ?? `Preview ${pair.label}`, cwd)).join(" | ")} |`, "");
     return;
   }
-  lines.push("| | Before | After |", "| --- | --- | --- |");
+  const withMoved = pairs.some((pair) => pair.moved !== undefined);
+  lines.push(withMoved ? "| | Before | After | What moved | Old ⇄ New |" : "| | Before | After |", withMoved ? "| --- | --- | --- | --- | --- |" : "| --- | --- | --- |");
   for (const pair of pairs) {
-    lines.push(`| ${pair.label} | ${imageRef(pair.before, pair.beforeAlt ?? `Before ${pair.label}`, cwd)} | ${imageRef(pair.after, pair.afterAlt ?? `After ${pair.label}`, cwd)} |`);
+    const cells = [imageRef(pair.before, pair.beforeAlt ?? `Before ${pair.label}`, cwd), imageRef(pair.after, pair.afterAlt ?? `After ${pair.label}`, cwd)];
+    if (withMoved) cells.push(...(pair.moved === undefined ? ["", ""] : movedCells(pair, cwd)));
+    lines.push(`| ${pair.label} | ${cells.join(" | ")} |`);
   }
   lines.push("");
 }
@@ -149,7 +182,42 @@ export function formatVideoTables(pairs, { attribution } = {}) {
 }
 
 export function attachList(pairs, { cwd = process.cwd() } = {}) {
-  return [...new Set(pairs.flatMap((pair) => [pair.before, pair.after]).filter(Boolean).map((file) => localRef(file, cwd)))];
+  const files = pairs.flatMap((pair) => [pair.before, pair.after, pair.moved?.ghost, pair.moved?.flip]);
+  return [...new Set(files.filter(Boolean).map((file) => localRef(file, cwd)))];
+}
+
+// A UI PR body is ready to publish only when its marked block shows every existing surface before and after,
+// in both themes, with a ghost and flip (or an explicit no-change) for each pair.
+export function checkBody(body, { published = false, singleTheme = false } = {}) {
+  const start = body.indexOf(MARKER_START);
+  const end = body.indexOf(MARKER_END);
+  const block = start !== -1 && end > start ? body.slice(start, end) : body;
+  const problems = [];
+  const lines = block.split("\n").filter((line) => line.startsWith("|") && !/^\|[\s:|-]+\|$/.test(line));
+  const hasVideo = /<video\s/.test(block) || /\.(mp4|mov|webm)\)/.test(block);
+  if (!lines.some((line) => line.includes("![")) && !hasVideo) return ["No before-and-after screenshots. Run format.mjs and put its block in the body."];
+  const image = /^(!\[[^\]]*\]\([^)\s]+\)|<img\s[^>]*>)$/;
+  let header = "";
+  let compared = 0;
+  for (const line of lines) {
+    if (!line.includes("![")) {
+      header = line;
+      continue;
+    }
+    if (!/\bBefore\b/.test(header)) continue;
+    compared++;
+    const cells = line.split("|").slice(1, -1).map((cell) => cell.trim());
+    const row = cells[0] && !image.test(cells[0]) ? cells[0] : `Row ${compared}`;
+    if (!/What moved/.test(header)) problems.push(`${row}: no What moved and Old ⇄ New columns. Rerun format.mjs with the --before files.`);
+    else if (cells.at(-2) !== NO_CHANGE && !(image.test(cells.at(-2)) && image.test(cells.at(-1)))) problems.push(`${row}: a changed pair is missing its ghost and flip, or "${NO_CHANGE}".`);
+  }
+  if (!compared && !hasVideo && !/\| Preview\b/.test(block)) problems.push("No Before column. Existing UI needs a before capture from the base code.");
+  if (!singleTheme && !hasVideo) {
+    for (const theme of ["Light", "Dark"]) if (!new RegExp(`\\b${theme}\\b`, "i").test(block)) problems.push(`No ${theme} capture. Capture both themes, or pass --single-theme and say in the PR which theme the surface lacks.`);
+  }
+  if (/!\[(Before|After|Preview)( \w+)?\]\((?![^)]*\.(mp4|mov|webm)\))/.test(block)) problems.push("Generic alt text. Pass --before-alt and --after-alt for every pair.");
+  if (published && /\]\(\.\//.test(block)) problems.push("The published block still has local ./ paths, so the attachments did not upload.");
+  return problems;
 }
 
 export function replaceMarkedBlock(body, block) {
@@ -200,8 +268,18 @@ function main(argv) {
       "body-file": { type: "string" },
       "before-video-url": { type: "string", multiple: true },
       "after-video-url": { type: "string", multiple: true },
+      check: { type: "string" },
+      published: { type: "boolean" },
+      "single-theme": { type: "boolean" },
     },
   });
+
+  if (values.check) {
+    const problems = checkBody(readFileSync(values.check, "utf-8"), { published: values.published, singleTheme: values["single-theme"] });
+    if (problems.length) throw new Error(`Not ready to publish:\n- ${problems.join("\n- ")}`);
+    process.stdout.write("Before-and-after block is complete.\n");
+    return;
+  }
 
   const localMode = (values.after?.length ?? 0) > 0 || (values.before?.length ?? 0) > 0;
   const videoTableMode = (values["after-video-url"]?.length ?? 0) > 0 || (values["before-video-url"]?.length ?? 0) > 0;
@@ -218,7 +296,10 @@ function main(argv) {
         beforeAlts: values["before-alt"],
         afterAlts: values["after-alt"],
       });
-  if (!videoTableMode) validateFiles(pairs, process.cwd());
+  if (!videoTableMode) {
+    validateFiles(pairs, process.cwd());
+    addMoved(pairs);
+  }
 
   if (values["attach-list"]) {
     if (videoTableMode) throw new Error("--attach-list requires local media files");

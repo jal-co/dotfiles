@@ -12,16 +12,30 @@ Attach visual evidence directly to the issue, pull request, or comment so review
 
 <workflow>
 
-1. Capture the before state before changing existing UI. Capture both light and dark themes when the surface supports them.
+1. Capture the before state of existing UI before the first edit, in light and dark. This step is required, not a fallback: a before shot taken later needs a branch switch or a second checkout. If the edit already happened, ask the coordinator for a base worktree and use `mdev shot --base`; never stash or switch the working checkout to recreate the base.
 2. Capture the verified after state in the same themes, viewport, crop, content state, and scroll position.
 3. Validate every before-and-after pair with `agent-browser diff screenshot --baseline <before.png>` before upload.
-4. Write brief Markdown that names what each image shows. Keep images visible instead of placing them in a collapsed section.
-5. Upload with the platform workflow below.
-6. Open the published issue, pull request, or comment and verify every image or video renders for reviewers.
+4. Build the block with `scripts/format.mjs --grid`. It writes the ghost and flip for every changed pair and adds their columns, so they are never a separate manual step. Keep images visible instead of placing them in a collapsed section.
+5. Run `scripts/format.mjs --check <body-file>`. Do not publish a UI PR body that fails it.
+6. Upload with the platform workflow below.
+7. Open the published issue, pull request, or comment and verify every image or video renders for reviewers. Run `--check <file> --published` on the published body.
+
+Capture at 1440x1000 CSS pixels and device pixel ratio 2, the task-browser default. Never capture mobile or 320px widths for PR evidence. Use only the task browser, `mdev shot`, or Agent Browser with an isolated session, never a personal browser profile or its cookies, and keep tokens, keys, and personal data out of every frame.
+
+## Mastra: `mdev shot`
+
+In a Mastra worktree, one command captures light and dark for a route in one browser session, signed in as the Platform test user:
+
+```bash
+mdev shot studio --path /agents --out ./shots/before     # before the edit
+mdev shot studio --path /agents --out ./shots/after      # after the edit
+```
+
+For Storybook, pass the canvas URL as the path, such as `--path '/iframe.html?id=layout-sidebar--default&viewMode=story'`; `mdev shot` sets the `globals=theme:` parameter per theme. When the coordinator provides a base worktree, `--base <base-worktree>` shoots both checkouts at the same time and writes `<out>-before-<theme>.png` beside `<out>-after-<theme>.png`.
 
 ## Agent Browser capture
 
-When Agent Browser drives the capture, produce each theme pair in one pass and scope the crop to the changed surface instead of cropping images afterward:
+When Agent Browser drives the capture, produce both themes in one browser session and scope the crop to the changed surface instead of cropping images afterward. A Storybook canvas ignores `set media`; open the canvas URL with `&globals=theme:light`, then `&globals=theme:dark`, in the same session instead. Otherwise both files come out in the same theme.
 
 ```bash
 agent-browser set media light
@@ -41,18 +55,18 @@ A dimension-mismatch result means the viewport, device pixel ratio, or crop drif
 
 ### Show what moved: ghost and flip
 
-For every changed pair, run `scripts/ghost-diff.mjs` on the before and after PNGs:
+Every changed pair needs a ghost and a flip. `format.mjs` makes them for every pair with a `--before` PNG, writing `<after>-ghost.png` and `<after>-flip.gif` beside the after file, and skips byte-identical pairs without decoding them. To inspect one pair on its own, run `scripts/ghost-diff.mjs`:
 
 ```bash
 node ~/.agents/skills/pr-screenshots/scripts/ghost-diff.mjs ./before-light.png ./after-light.png --out ./settings-light
 ```
 
-It writes two files, both cropped to the area that changed:
+Either way, two files come out, both cropped to the area that changed:
 
 - `<prefix>-ghost.png`: one image with the new layout in blue and the old one in faint red, with a small New and Old legend in the corner. Dark pages are drawn light so the colours stay readable.
 - `<prefix>-flip.gif`: Before and after flipping every 0.9 seconds, each frame tagged Old or New. GitHub plays it inline.
 
-It writes nothing and prints `No visible difference` when the pair is identical; then the row needs no ghost or flip. It refuses pairs of different sizes, so recapture instead of resizing. Put both files in the row after Before and After, in columns titled "What moved" and "Old ⇄ New", with alt text that names the page and theme.
+An identical pair gets no files, and `format.mjs` writes "No visible change" in its What moved cell. Pairs of different sizes are refused, so recapture instead of resizing.
 
 ### Full-page captures
 
@@ -86,13 +100,13 @@ Start from a settled initial state and stop after the final state settles. Keep 
 <format>
 
 ```markdown
-| | Before | After |
-| --- | --- | --- |
-| Light | ![Navigation clipped in light mode](./before-light.png) | ![Navigation fixed in light mode](./after-light.png) |
-| Dark | ![Navigation clipped in dark mode](./before-dark.png) | ![Navigation fixed in dark mode](./after-dark.png) |
+| | Before | After | What moved | Old ⇄ New |
+| --- | --- | --- | --- | --- |
+| Light | ![Navigation clipped in light mode](./before-light.png) | ![Navigation fixed in light mode](./after-light.png) | ![What moved: Navigation fixed in light mode](./after-light-ghost.png) | ![Old and new: Navigation fixed in light mode](./after-light-flip.gif) |
+| Dark | ![Navigation clipped in dark mode](./before-dark.png) | ![Navigation fixed in dark mode](./after-dark.png) | No visible change | |
 ```
 
-Before and After MUST be the columns, with one row per theme, so each pair sits side by side and a reviewer compares it left to right. They MUST NOT be stacked as rows.
+Before and After MUST be the columns, with one row per theme, so each pair sits side by side and a reviewer compares it left to right. They MUST NOT be stacked as rows. `format.mjs --grid` writes this table; don't build it by hand.
 
 Before-and-after pairs MUST use the same CSS viewport dimensions, device pixel ratio, browser zoom, `visualViewport.scale`, crop, content state, scroll position, and capture method. Browser zoom and `visualViewport.scale` MUST remain `1`. Matching output image dimensions alone is insufficient because a Retina screenshot can have twice as many pixels as its CSS viewport.
 
@@ -153,7 +167,7 @@ The authenticated GitHub account MUST have write access to upload media. GitHub 
 
 `scripts/format.mjs` (vendored from vercel-labs/before-and-after, PolyForm Shield, license beside it; we added `--grid` and the alt flags) formats existing local media and replaces one `<!-- before-and-after:start/end -->` block in the PR body, so redone screenshots never duplicate evidence. It errors on a missing file, whitespace in a path, a path outside the working directory, mismatched pair counts, an incomplete or repeated marker, and a before image paired with an after video.
 
-Run it from the directory that holds the media. `--grid` with a `--label` per theme emits the Before/After grid from the format section, one row per theme; `--before-alt` and `--after-alt` set specific alt text. Alt flags are matched to pairs by position, so pass one for every pair or none:
+Run it from the directory that holds the media. `--grid` with a `--label` per theme emits the grid from the format section, one row per theme, and writes the ghost and flip for each changed pair; `--attach-list` lists them with the screenshots. `--before-alt` and `--after-alt` set specific alt text. Alt flags are matched to pairs by position, so pass one for every pair or none:
 
 ```bash
 SCRIPT=~/.agents/skills/pr-screenshots/scripts/format.mjs
@@ -163,12 +177,13 @@ node $SCRIPT --grid --body-file body.md \
   --before-alt "Navigation clipped in light mode" --after-alt "Navigation fixed in light mode" \
   --before before-dark.png --after after-dark.png --label Dark \
   --before-alt "Navigation clipped in dark mode" --after-alt "Navigation fixed in dark mode" > next.md
+node $SCRIPT --check next.md   # stop here if it fails
 ARGS=(); while IFS= read -r f; do ARGS+=(--attach "$f"); done < <(node $SCRIPT --attach-list \
   --before before-light.png --after after-light.png --before before-dark.png --after after-dark.png)
 gh pr edit 123 --body-file next.md "${ARGS[@]}"
 ```
 
-For new UI, drop the `--before` flags and the grid gets a single Preview row with one column per theme. Without `--grid` each label becomes its own Before/After table, which suits one-theme surfaces. Without alt flags the alt text falls back to generic text such as `Before Light`; always pass specific alt text. With no existing block the script appends one; move it after the opening sentence or sketch and before implementation detail, never into the middle of other Markdown. Read the published body back and confirm no local `./` paths remain inside the block.
+For new UI, drop the `--before` flags and the grid gets a single Preview row with one column per theme. Without `--grid` each label becomes its own Before/After table, which suits one-theme surfaces. Without alt flags the alt text falls back to generic text such as `Before Light`; always pass specific alt text. With no existing block the script appends one; move it after the opening sentence or sketch and before implementation detail, never into the middle of other Markdown. Read the published body back and run `node $SCRIPT --check published.md --published`; it fails while a local `./` path remains. `--check` also stops a body with no screenshots, existing UI without a Before column, a changed pair without its ghost and flip, a missing Light or Dark row (pass `--single-theme` only when the surface has one theme, and say so in the PR), and generic alt text. It reads the marked block, or the whole body when a hand-built table has no markers.
 
 ### Before and after videos side by side
 
@@ -202,7 +217,8 @@ Use `HttpClient` for binary uploads. Use a new filename when replacing an attach
 - Each comparison pair has identical CSS viewport, device pixel ratio, zoom, visual scale, crop, output dimensions, and capture method.
 - Playground UI captures contain only `#storybook-root`, with no Storybook or browser chrome.
 - Every image has specific alt text.
-- Every changed pair has its ghost and flip from `ghost-diff.mjs`, and no red-highlight diff image is attached.
+- Every changed pair has its ghost and flip, every identical pair says "No visible change", and no red-highlight diff image is attached.
+- `format.mjs --check` passes on the body before publishing, and `--check --published` passes on the published body.
 - Uploaded media comes from the locally verified state.
 - Motion and timing changes include a focused MP4 plus a resulting-state screenshot.
 - The published body keeps images visible.
