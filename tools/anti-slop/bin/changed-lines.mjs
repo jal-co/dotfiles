@@ -2,7 +2,8 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
-const git = (cwd, args) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+// A branch's whole diff can run to megabytes; the default 1 MB buffer crashes with ENOBUFS.
+const git = (cwd, args) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 256 * 1024 * 1024 }).trim();
 const tryGit = (cwd, args) => { try { return git(cwd, args); } catch { return null; } };
 
 const report = JSON.parse(readFileSync(0, "utf8"));
