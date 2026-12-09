@@ -121,12 +121,23 @@ export async function loadLinear({ config = readLinearConfig(), token, read, fet
   }
 }
 
+const checkoutPath = (task) => task.worktree ?? sessionCwd(task.sessionFile);
+const isRexCheckout = (path) => path.includes('/.rex/worktrees/');
+
 export function projectOf(task, records) {
-  const record = records.find((row) => row.path === task.worktree);
+  const cwd = checkoutPath(task);
+  const record = records.find((row) => row.path === cwd);
   if (record?.repo) return basename(record.repo);
-  if (task.worktree) return basename(dirname(task.worktree)).replace(/-[0-9a-f]{12}$/, '');
-  const cwd = sessionCwd(task.sessionFile);
-  return cwd ? basename(cwd) : 'No checkout';
+  if (!cwd) return 'No checkout';
+  return task.worktree || isRexCheckout(cwd) ? basename(dirname(cwd)).replace(/-[0-9a-f]{12}$/, '') : basename(cwd);
+}
+
+// What a stashed task keeps besides its conversation, shown so resuming needs no digging.
+export function keptBy(task, records) {
+  const cwd = checkoutPath(task);
+  const branch = task.branch ?? records.find((row) => row.path === cwd)?.branch;
+  if (branch) return `on ${cleanText(branch)}`;
+  return cwd && (task.worktree || isRexCheckout(cwd)) ? 'checkout kept' : 'conversation only';
 }
 
 export function pullRequestFor(task, prs) {
@@ -163,7 +174,7 @@ export function startOfYesterday(now = Date.now()) {
 }
 
 export function agentLabel({ task, pr, issue }) {
-  if (task?.stashed) return stashed(task) ? { text: '◇ stashed', tone: 'cyan' } : { text: '◌ stashing', tone: 'dim' };
+  if (task?.stashed) return stashed(task) ? { text: '◇ stashed', tone: 'cyan', dot: '◇' } : { text: '◌ stashing', tone: 'dim' };
   if (partlyCleaned(task)) return { text: '◐ partly cleaned up', tone: 'yellow' };
   if (task?.detached) return { text: '◌ detached', tone: 'yellow' };
   const settled = !live(task) || ['done', 'idle'].includes(task.state);
@@ -189,6 +200,7 @@ function issueItem(issue, data) {
   return {
     kind: 'item', key: `i:${issue.identifier}`, id: issue.identifier, title: cleanText(issue.title),
     project: cleanText(issue.project?.name ?? issue.team.key), issue, task, pr, agent: agentLabel({ task, pr, issue }),
+    ...(stashed(task) && { kept: keptBy(task, data.records) }),
   };
 }
 
@@ -199,6 +211,7 @@ function taskItem(task, data) {
     kind: 'item', key: `t:${task.id}`, id: issue?.identifier ?? cleanText(task.name),
     title: cleanText(issue?.title ?? task.goal ?? task.branch ?? task.reason ?? ''),
     project: projectOf(task, data.records), issue, task, pr, agent: agentLabel({ task, pr, issue }),
+    ...(stashed(task) && { kept: keptBy(task, data.records) }),
   };
 }
 

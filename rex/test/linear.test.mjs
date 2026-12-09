@@ -5,7 +5,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { mock, test } from 'node:test';
 import {
-  MACHINE_TAB, SEARCH_TAB, applyProgramStatus, archiveView, buildView, capacityOf, coordinatorAsk, checkoutOf, findIssues, hiddenView, inbox, withoutHidden, issueBrief, issueQuery, issueReference, launchParams, linkedTask, loadLinear, moveCursor,
+  MACHINE_TAB, SEARCH_TAB, applyProgramStatus, keptBy, archiveView, buildView, capacityOf, coordinatorAsk, checkoutOf, findIssues, hiddenView, inbox, withoutHidden, issueBrief, issueQuery, issueReference, launchParams, linkedTask, loadLinear, moveCursor,
   createProject, defaultBase, directCheckout, readLinearConfig, readToken, saveRepository, slugFor, taskBrief,
 } from '../src/linear.mjs';
 import { confident, githubRepository, knownRepositories, rankRepositories, terms, workspaceRepositories } from '../src/repositories.mjs';
@@ -115,6 +115,28 @@ test('stashed tasks get their own section in Sessions, newest first, and stay ou
   assert.match(rows.at(-1).text, /1 stopped task hidden/);
   assert.equal(inbox(data).count, 0);
   assert.deepEqual(items(buildView(4, data)).map((row) => row.id), ['ui-fix', 'going']);
+});
+
+test('a stashed row says when it was stashed, what it kept and its PR, with its own marker', () => {
+  const now = Date.parse('2026-12-09T15:00:00Z');
+  const checkout = '/Users/j/.rex/worktrees/platform-726f824a9a36/jal-pltfrm-1-fix';
+  const sessionFile = join(mkdtempSync(join(tmpdir(), 'rex-stash-')), 'session.jsonl');
+  writeFileSync(sessionFile, `${JSON.stringify({ type: 'session', cwd: checkout })}\n`);
+  const shelf = [
+    task('branchy', 'stopped', { stopConfirmed: true, stashed: { at: now - 2 * 86_400_000 }, updatedAt: now }),
+    task('resumed-tab', 'stopped', { stopConfirmed: true, stashed: { at: now - 3_600_000 }, branch: undefined, worktree: undefined, sessionFile }),
+    task('talk', 'stopped', { stopConfirmed: true, stashed: { at: now }, branch: undefined, worktree: undefined }),
+  ];
+  const data = { tasks: shelf, prs: [{ taskId: 'branchy-id', url: 'https://github.com/a/b/pull/7', checkedAt: '1' }], records: [{ path: checkout, branch: 'jal/pltfrm-1-fix' }], linear: { status: 'ok', open: [], done: [] }, coordinator: {} };
+  const shown = items(buildView(3, data));
+  assert.deepEqual(shown.map((row) => [row.id, row.project, meta(row, now)]), [
+    ['talk', 'No checkout', ['stashed just now', 'conversation only']],
+    ['resumed-tab', 'platform', ['stashed 1h ago', 'on jal/pltfrm-1-fix']],
+    ['branchy', 'platform', ['stashed 2d ago', 'on jal/branchy', 'PR #7']],
+  ]);
+  assert.equal(keptBy({ worktree: checkout }, []), 'checkout kept');
+  const screen = renderScreen({ tab: 3, mode: 'brief', rows: buildView(3, data), cursor: 1, capacity: { used: 0, max: 8 }, now }, 120, 24).map(plain);
+  assert.equal(screen.filter((text) => /^ {2}◇ |^▌ ◇ /.test(text)).length, 3);
 });
 
 test('issue tabs show the empty state, split started from todo and label issues with their agent', () => {

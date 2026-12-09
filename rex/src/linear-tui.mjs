@@ -94,6 +94,7 @@ export function meta(item, now) {
   if (item.coordinator) return [item.coordinator.dialog ? 'waiting on a confirmation in its tab' : 'waiting for your answer'];
   if (item.archive) return [`archived ${ago(item.archive.archivedAt, now)}`, cleanText(item.archive.branch ?? ''), item.archive.pullRequests?.[0] ? pullNumber(item.archive.pullRequests[0]) : ''].filter(Boolean);
   const { task, pr, issue } = item;
+  if (stashed(task)) return [`stashed ${ago(task.stashed.at, now)}`, item.kept, pr && !item.id.startsWith('#') ? pullNumber(pr.url) : ''].filter(Boolean);
   const reason = live(task) && task.state !== 'done' && task.reason ? cleanText(task.reason) : partlyCleaned(task) ? cleanText(task.forced.kept.join(' ')) : '';
   return [
     item.agent.text.replace(/^[^\p{L}\p{N}\s]+\s+/u, '') || issue?.state.name || task?.state || '',
@@ -108,7 +109,7 @@ function itemLines(item, width, selected, spinner, now) {
   const right = [item.project, item.id].filter(Boolean).join('  ');
   const rightWidth = Math.min(columns(right), Math.floor(inner * 0.4));
   const title = fit(item.title, Math.max(8, inner - 6 - rightWidth));
-  const dot = item.agent.spin ? spinner ?? '●' : !item.agent.text || item.agent.tone === 'dim' ? '○' : '●';
+  const dot = item.agent.dot ?? (item.agent.spin ? spinner ?? '●' : !item.agent.text || item.agent.tone === 'dim' ? '○' : '●');
   const head = line([[selected ? '▌ ' : '  ', 'bold'], [`${dot} `, item.agent.text ? item.agent.tone : 'dim'], [title, selected ? 'bold' : ''],
     [' '.repeat(Math.max(2, inner - 4 - columns(title) - rightWidth))], [fit(right, rightWidth), 'dim']], width);
   return item.compact ? [head] : [head, line([['    '], [meta(item, now).join(GAP), 'dim']], width)];
