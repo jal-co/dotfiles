@@ -5,12 +5,13 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { mock, test } from 'node:test';
 import {
-  MACHINE_TAB, SEARCH_TAB, applyProgramStatus, keptBy, archiveView, buildView, capacityOf, coordinatorAsk, checkoutOf, findIssues, hiddenView, inbox, withoutHidden, issueBrief, issueQuery, issueReference, launchParams, linkedTask, loadLinear, moveCursor,
+  ISSUES_TAB, SEARCH_TAB, TASKS_TAB, TODAY_TAB, applyProgramStatus, keptBy, machineView, archiveView, buildView, capacityOf, coordinatorAsk, checkoutOf, findIssues, hiddenView, inbox, withoutHidden, issueBrief, issueQuery, issueReference, launchParams, linkedTask, loadLinear, moveCursor,
   createProject, defaultBase, directCheckout, readLinearConfig, readToken, saveRepository, slugFor, taskBrief,
 } from '../src/linear.mjs';
 import { confident, githubRepository, knownRepositories, rankRepositories, terms, workspaceRepositories } from '../src/repositories.mjs';
 import { Input } from '@earendil-works/pi-tui';
-import { LinearApp, STATUS_FADE, SPINNER, actionsFor, ago, archiveGoal, meta, batchSummary, slotSummary, slotsOf, summarizeMissed, columns, explain, fit, keyName, readPreferences, readProgramStatus, registryStamp, renderScreen, tabLabel, tabsToName, writePreferences } from '../src/linear-tui.mjs';
+import { addWork, changeWork, emptyWork } from '../src/work.ts';
+import { LinearApp, STATUS_FADE, SPINNER, actionsFor, legend, ago, archiveGoal, meta, batchSummary, slotSummary, slotsOf, summarizeMissed, columns, explain, fit, keyName, readPreferences, readProgramStatus, registryStamp, renderScreen, tabLabel, tabsToName, writePreferences } from '../src/linear-tui.mjs';
 
 const issue = (identifier, type, extra = {}) => ({
   identifier, title: `Title ${identifier}`, url: `https://linear.app/x/issue/${identifier}`, branchName: `jal/${identifier.toLowerCase()}-fix`,
@@ -92,12 +93,12 @@ test('sessions group live tasks by repository with agent and PR labels, hiding s
   ];
   const prs = [{ taskId: 'shipped-id', url: 'https://github.com/a/b/pull/7', state: 'MERGED', checkedAt: '2026-11-08' }];
   const data = { tasks, prs, records: [{ path: tasks[0].worktree, repo: '/Users/j/platform' }], linear: { status: 'missing', message: 'none', open: [], done: [] } };
-  const rows = buildView(3, data);
+  const rows = buildView(TASKS_TAB, data);
   assert.deepEqual(sections(rows), { docs: ['docs'], platform: ['ui-fix', 'shipped'] });
   assert.deepEqual(items(rows).map((row) => row.agent.text), ['! blocked', '● working', 'merged']);
-  assert.match(rows.at(-1).text, /1 stopped task hidden/);
-  assert.ok(items(buildView(3, data, { showStopped: true })).some((row) => row.id === 'old-run'));
-  assert.equal(buildView(3, { ...data, tasks: [task('merged', 'stopped', { stopConfirmed: true, id: 'shipped-id' })] }, { showStopped: true })[1].agent.text, 'merged');
+  assert.equal(rows.at(-1).text, '1 stopped   x shows them');
+  assert.ok(items(buildView(TASKS_TAB, data, { showStopped: true })).some((row) => row.id === 'old-run'));
+  assert.equal(buildView(TASKS_TAB, { ...data, tasks: [task('merged', 'stopped', { stopConfirmed: true, id: 'shipped-id' })] }, { showStopped: true })[1].agent.text, 'merged');
 });
 
 test('stashed tasks get their own section in Sessions, newest first, and stay out of the inbox and brief', () => {
@@ -109,12 +110,12 @@ test('stashed tasks get their own section in Sessions, newest first, and stay ou
     task('old-run', 'stopped', { stopConfirmed: true }),
   ];
   const data = { tasks, prs: [], records: [{ path: tasks[0].worktree, repo: '/Users/j/platform' }], linear: { status: 'missing', message: 'none', open: [], done: [] }, coordinator: {} };
-  const rows = buildView(3, data);
+  const rows = buildView(TASKS_TAB, data);
   assert.deepEqual(sections(rows), { platform: ['ui-fix'], Stashed: ['going', 'newer', 'older'] });
   assert.deepEqual(items(rows).slice(1).map((row) => row.agent.text), ['◌ stashing', '◇ stashed', '◇ stashed']);
-  assert.match(rows.at(-1).text, /1 stopped task hidden/);
+  assert.equal(rows.at(-1).text, '1 stopped   x shows them');
   assert.equal(inbox(data).count, 0);
-  assert.deepEqual(items(buildView(4, data)).map((row) => row.id), ['ui-fix', 'going']);
+  assert.deepEqual(items(buildView(TODAY_TAB, data)).map((row) => row.id), ['ui-fix', 'going']);
 });
 
 test('a stashed row says when it was stashed, what it kept and its PR, with its own marker', () => {
@@ -128,25 +129,26 @@ test('a stashed row says when it was stashed, what it kept and its PR, with its 
     task('talk', 'stopped', { stopConfirmed: true, stashed: { at: now }, branch: undefined, worktree: undefined }),
   ];
   const data = { tasks: shelf, prs: [{ taskId: 'branchy-id', url: 'https://github.com/a/b/pull/7', checkedAt: '1' }], records: [{ path: checkout, branch: 'jal/pltfrm-1-fix' }], linear: { status: 'ok', open: [], done: [] }, coordinator: {} };
-  const shown = items(buildView(3, data));
+  const shown = items(buildView(TASKS_TAB, data));
   assert.deepEqual(shown.map((row) => [row.id, row.project, meta(row, now)]), [
     ['talk', 'No checkout', ['stashed just now', 'conversation only']],
     ['resumed-tab', 'platform', ['stashed 1h ago', 'on jal/pltfrm-1-fix']],
     ['branchy', 'platform', ['stashed 2d ago', 'on jal/branchy', 'PR #7']],
   ]);
   assert.equal(keptBy({ worktree: checkout }, []), 'checkout kept');
-  const screen = renderScreen({ tab: 3, mode: 'brief', rows: buildView(3, data), cursor: 1, capacity: { used: 0, max: 8 }, now }, 120, 24).map(plain);
+  const screen = renderScreen({ tab: TASKS_TAB, mode: 'brief', rows: buildView(TASKS_TAB, data), cursor: 1, capacity: { used: 0, max: 8 }, now }, 120, 24).map(plain);
   assert.equal(screen.filter((text) => /^ {2}◇ |^▌ ◇ /.test(text)).length, 3);
 });
 
 test('issue tabs show the empty state, split started from todo and label issues with their agent', () => {
   const empty = { tasks: [], prs: [], records: [], linear: { status: 'missing', message: 'No Linear token configured.\nAdd it.', open: [], done: [] } };
-  assert.deepEqual(buildView(1, empty).map((row) => row.text), ['No Linear token configured.', 'Add it.']);
+  assert.deepEqual(buildView(ISSUES_TAB, empty).map((row) => row.text), ['No Linear token configured.', 'Add it.']);
   const open = [issue('PLT-2', 'unstarted', { priority: 1 }), issue('PLT-1', 'started'), issue('PLT-3', 'backlog')];
   const data = { ...empty, tasks: [task('plt-1', 'working', { branch: 'jal/plt-1-fix' })], linear: { status: 'ok', open, done: [] } };
-  assert.deepEqual(sections(buildView(1, data)), { 'In progress': ['PLT-1'], Todo: ['PLT-2'] });
-  assert.equal(items(buildView(1, data))[0].agent.text, '● working');
-  assert.deepEqual(sections(buildView(2, data)), { Billing: ['PLT-3'] });
+  assert.deepEqual(sections(buildView(ISSUES_TAB, data)), { 'In progress': ['PLT-1'], Todo: ['PLT-2'] });
+  assert.equal(buildView(ISSUES_TAB, data).at(-1).text, '1 issue in the backlog   x shows them');
+  assert.equal(items(buildView(ISSUES_TAB, data))[0].agent.text, '● working');
+  assert.deepEqual(sections(buildView(ISSUES_TAB, data, { showStopped: true })), { 'In progress': ['PLT-1'], Todo: ['PLT-2'], Backlog: ['PLT-3'] });
 });
 
 test('the brief separates in progress, up next and done since yesterday without duplicates', () => {
@@ -164,13 +166,13 @@ test('the brief separates in progress, up next and done since yesterday without 
   ];
   const linear = { status: 'ok', open: [issue('PLT-9', 'unstarted'), issue('PLT-8', 'started')], done: [issue('PLT-7', 'completed')] };
   const data = { tasks, prs, records: [], linear };
-  assert.deepEqual(sections(buildView(4, data, { now })), {
+  assert.deepEqual(sections(buildView(TODAY_TAB, data, { now })), {
     'In progress': ['active', 'PLT-8'],
     'Up next': ['PLT-9'],
     'Done since yesterday': ['PLT-7', 'shipped', 'yesterday', '#2'],
   });
-  assert.deepEqual(items(buildView(4, data, { now, mode: 'list' })).map((row) => row.id), ['active', 'PLT-8', 'PLT-9', 'PLT-7', 'shipped', 'yesterday', '#2']);
-  assert.equal(items(buildView(4, data, { now })).find((row) => row.id === 'shipped').agent.text, 'merged');
+  assert.deepEqual(items(buildView(TODAY_TAB, data, { now, mode: 'list' })).map((row) => row.id), ['active', 'PLT-8', 'PLT-9', 'PLT-7', 'shipped', 'yesterday', '#2']);
+  assert.equal(items(buildView(TODAY_TAB, data, { now })).find((row) => row.id === 'shipped').agent.text, 'merged');
 });
 
 test('a started issue whose task stopped after its PR merged moves from in progress to done', () => {
@@ -181,8 +183,8 @@ test('a started issue whose task stopped after its PR merged moves from in progr
     { taskId: 'plt-6-id', url: 'https://github.com/a/b/pull/6', state: 'OPEN', name: 'wip', repositoryPath: '/r/platform' },
   ];
   const linear = { status: 'ok', open: [issue('PLT-5', 'started'), issue('PLT-6', 'started')], done: [] };
-  assert.deepEqual(sections(buildView(4, { tasks, prs, records: [], linear }, { now })), { 'In progress': ['PLT-6'], 'Up next': [], 'Done since yesterday': ['PLT-5'] });
-  assert.deepEqual(sections(buildView(1, { tasks, prs, records: [], linear }, { now })), { 'In progress': ['PLT-6'], Todo: [] });
+  assert.deepEqual(sections(buildView(TODAY_TAB, { tasks, prs, records: [], linear }, { now })), { 'In progress': ['PLT-6'], 'Up next': [], 'Done since yesterday': ['PLT-5'] });
+  assert.deepEqual(sections(buildView(ISSUES_TAB, { tasks, prs, records: [], linear }, { now })), { 'In progress': ['PLT-6'], Todo: [] });
 });
 
 test('cursor skips headers, notes and blanks', () => {
@@ -201,28 +203,28 @@ test('the screen fills the terminal exactly, measures wide characters and strips
     { kind: 'section', title: 'In progress', count: 1 },
     { kind: 'item', key: 'i:A-1', id: 'A-1', title: `Title 🙂 ${'y'.repeat(200)}`, project: 'Billing', agent: { text: '● working', tone: 'yellow' } },
   ];
-  const state = { tab: 4, mode: 'brief', inboxCount: 3, rows, cursor: 1, working: 1, capacity: { used: 8, max: 8 }, doneCount: 2, now: Date.now() };
+  const state = { tab: TODAY_TAB, mode: 'brief', inboxCount: 3, rows, cursor: 1, working: 1, capacity: { used: 8, max: 8 }, doneCount: 2, now: Date.now() };
   for (const width of [40, 80, 140]) {
     const screen = renderScreen(state, width, 24).map(plain);
     assert.equal(screen.length, 24);
     assert.ok(screen.every((line) => columns(line) === width && !/[\u0000-\u001f\u007f]/.test(line)), String(width));
   }
   const screen = renderScreen(state, 120, 24).map(plain);
-  assert.match(screen[1], /^ {2}Inbox {4}Issues {4}Backlog {4}Sessions {4}Today {4}Work {4}Archive {4}Machine +● 1 working {3}8\/8 agents {2}$/);
-  assert.match(screen[2], /^ {44}▔{5} +$/);
-  assert.match(plain(renderScreen({ ...state, counts: [3, 12, 22, 5, 7], tab: 1 }, 140, 24)[1]), /^ {2}Inbox 3 {4}Issues {4}Backlog {4}Sessions {4}Today {4}Work {4}Archive {4}Machine +● 1 working/);
-  assert.match(plain(renderScreen({ ...state, counts: [3, 12], tab: 1 }, 140, 24)[2]), /^ {13}▔{6} +$/);
-  assert.match(plain(renderScreen({ ...state, working: 0, counts: [0] }, 140, 24)[1]), /^ {2}Inbox {4}Issues.* {2,}8\/8 agents {2}$/);
-  assert.match(renderScreen({ ...state, counts: [3, 12], tab: 1 }, 140, 24)[1], /\u001b\[1mIssues\u001b\[0m {4}\u001b\[2mBacklog/);
-  assert.match(renderScreen({ ...state, counts: [3, 12], tab: 1 }, 140, 24)[1], /\u001b\[2mInbox\u001b\[0m\u001b\[33m 3/);
-  assert.match(plain(renderScreen({ ...state, tab: 6, search: { query: 'x' } }, 160, 24)[1]), /Archive {4}Machine {4}Search /);
+  assert.match(screen[1], /^ {2}Inbox {4}Today {4}Issues {4}Tasks +● 1 working {3}8\/8 agents {2}$/);
+  assert.match(screen[2], /^ {11}▔{5} +$/);
+  assert.match(plain(renderScreen({ ...state, counts: [3], tab: ISSUES_TAB }, 140, 24)[1]), /^ {2}Inbox 3 {4}Today {4}Issues {4}Tasks +● 1 working/);
+  assert.match(plain(renderScreen({ ...state, counts: [3], tab: ISSUES_TAB }, 140, 24)[2]), /^ {22}▔{6} +$/);
+  assert.match(plain(renderScreen({ ...state, working: 0, counts: [0] }, 140, 24)[1]), /^ {2}Inbox {4}Today.* {2,}8\/8 agents {2}$/);
+  assert.match(renderScreen({ ...state, counts: [3], tab: ISSUES_TAB }, 140, 24)[1], /\u001b\[1mIssues\u001b\[0m {4}\u001b\[2mTasks/);
+  assert.match(renderScreen({ ...state, counts: [3], tab: ISSUES_TAB }, 140, 24)[1], /\u001b\[2mInbox\u001b\[0m\u001b\[33m 3/);
+  assert.match(plain(renderScreen({ ...state, tab: SEARCH_TAB, search: { query: 'x' } }, 160, 24)[1]), /Tasks {4}Search /);
   assert.match(screen[4], /^ {2}Brief {3}List/);
   assert.match(screen[6], /^ {2}IN PROGRESS {2}1/);
   assert.match(screen[8], /^▌ ● Title 🙂 y+… {2}Billing {2}A-1 {2}$/);
   assert.match(screen[9], /^ {4}working +$/);
   assert.ok(!screen.some((row) => row.includes('·')));
   assert.match(screen.at(-4), /^ +$/);
-  assert.match(screen.at(-2), /^ {2}h hide {3}n new {3}w queue fix {3}\/ search {3}c coordinator {3}H hidden {3}r refresh {3}\? keys {3}q quit +$/);
+  assert.match(screen.at(-2), /^ {2}h hide {3}n new {3}w queue fix {3}\/ search {3}c coordinator {3}H hidden {3}M machine {3}r refresh {3}\? keys {3}q quit +$/);
   assert.match(renderScreen(state, 40, 24).map(plain).at(-2), /^ {2}h hide {3}n new {3}\? keys {3}q quit +$/);
   assert.match(renderScreen(state, 20, 24).map(plain).at(-2), /^ {2}\? keys {3}q quit +$/);
   const help = renderScreen({ ...state, help: true }, 100, 24).map(plain);
@@ -441,7 +443,7 @@ test('Linear decides the label once the issue is done or canceled; PR state show
   const tasks = [task('plans', 'stopped', { stopConfirmed: true, branch: 'jal/pltfrm-3276-plans-modal' })];
   const view = (state) => {
     const data = { tasks, prs: [merged], records: [], linear: { status: 'ok', open: state.type === 'completed' ? [] : [issue('PLTFRM-3276', state.type, { state })], done: state.type === 'completed' ? [issue('PLTFRM-3276', 'completed', { state })] : [] } };
-    return [...buildView(0, data), ...buildView(4, data)].find((row) => row.id === 'PLTFRM-3276').agent.text;
+    return [...buildView(0, data), ...buildView(TODAY_TAB, data)].find((row) => row.id === 'PLTFRM-3276').agent.text;
   };
   assert.equal(view({ name: 'Done', type: 'completed' }), '✓ done');
   assert.equal(view({ name: 'In Review', type: 'started' }), 'merged');
@@ -460,7 +462,7 @@ test('live Rex program status overrides a stale registry state, and stopped task
   assert.equal(applyProgramStatus(stopped, [{ id: 'rex-task', state: 'working' }]), stopped);
   const data = { tasks: [applyProgramStatus(stale, [{ id: 'rex-task', state: 'working', msg: 'bash' }])], prs: [], records: [], linear: { status: 'ok', open: [], done: [] } };
   assert.equal(inbox(data).count, 0);
-  assert.equal(items(buildView(3, data))[0].agent.text, '● working');
+  assert.equal(items(buildView(TASKS_TAB, data))[0].agent.text, '● working');
 });
 
 test('program status is read from the task block and an unreachable block yields nothing', async () => {
@@ -505,12 +507,12 @@ test('a partly cleaned task leaves the Inbox for its own Sessions section and sa
   const kept = task('kept', 'detached', { stopConfirmed: true, detached: { at: 1 }, worktree: '/w/kept', forced: { at: 2, kept: ['Kept /w/kept: Live process 4242 holds the checkout'] } });
   const data = { tasks: [kept, task('gone', 'detached', { stopConfirmed: true, detached: { at: 1 } })], prs: [], records: [{ path: '/w/kept' }], linear: { status: 'ok', open: [], done: [] } };
   assert.equal(inbox(data).count, 0);
-  const rows = buildView(3, data);
+  const rows = buildView(TASKS_TAB, data);
   assert.deepEqual(sections(rows)['Partly cleaned up'], ['kept']);
   const [item] = items(rows);
   assert.deepEqual(item.agent, { text: '◐ partly cleaned up', tone: 'yellow' });
   assert.match(meta(item, Date.now()).join(' '), /partly cleaned up.*Live process 4242 holds the checkout/);
-  assert.match(rows.at(-1).text, /1 stopped task hidden/);
+  assert.match(rows.at(-1).text, /^1 stopped {3}x shows them$/);
 });
 
 test('an old coordinator is explained instead of reported as an invalid action', () => {
@@ -541,7 +543,7 @@ test('the archive groups cleaned-up tasks by date, titles them from Linear or th
       row('3', 'old-thing', 'fix/old-thing', now - 30 * 86_400_000),
     ] };
   const rows = archiveView(data, { now });
-  assert.deepEqual(sections(rows), { 'Archived today': ['PLTFRM-3276'], 'Earlier this week': ['PLTFRM-3055'], Older: ['old-thing'] });
+  assert.deepEqual(sections(rows), { 'Archived today': ['PLTFRM-3276'], 'Archived this week': ['PLTFRM-3055'], 'Archived earlier': ['old-thing'] });
   assert.deepEqual(items(rows).map((item) => item.title), ['Plans modal scrolls', 'Label refunds in the invoice list', 'old-thing']);
   assert.deepEqual(items(archiveView(data, { now, filter: 'refunds' })).map((item) => item.id), ['PLTFRM-3055']);
   assert.match(archiveView({ ...data, archive: [] }, { now })[0].text, /Nothing archived yet/);
@@ -561,7 +563,7 @@ test('an archived conversation is titled by its brief, skipping file tags and th
 test('task rows are titled by their Linear issue, then their goal, then their branch', () => {
   const linked = issue('PLAT-9', 'started', { branchName: 'jal/linked' });
   const tasks = [task('linked', 'working', { goal: 'ignored' }), task('briefed', 'working', { goal: 'Add empty states' }), task('bare', 'working', { reason: 'bash' })];
-  const rows = items(buildView(3, { tasks, prs: [], records: [], linear: { status: 'ok', open: [linked], done: [] } }));
+  const rows = items(buildView(TASKS_TAB, { tasks, prs: [], records: [], linear: { status: 'ok', open: [linked], done: [] } }));
   assert.deepEqual(rows.map((row) => row.title), ['jal/bare', 'Add empty states', 'Title PLAT-9']);
 });
 
@@ -570,7 +572,7 @@ test('each row\'s second line says its state, why, its PR and how long ago, with
   assert.deepEqual([now - 20_000, now - 29 * 60_000, now - 3 * 3_600_000, '2026-11-11T12:00:00Z', undefined].map((at) => ago(at, now)), ['just now', '29m ago', '3h ago', '2d ago', '']);
   const pr = { url: 'https://github.com/a/b/pull/4876', state: 'OPEN', taskId: 'asks-id', checkedAt: '1' };
   const data = { tasks: [task('asks', 'blocked', { reason: 'Which plan?', updatedAt: now - 60_000 }), task('finished', 'done', { reason: 'Finished; available for follow-up', updatedAt: now - 60_000 })], prs: [pr], records: [], linear: { status: 'ok', open: [], done: [] } };
-  const [asks, finished] = items(buildView(3, data));
+  const [asks, finished] = items(buildView(TASKS_TAB, data));
   assert.deepEqual(meta(asks, now), ['blocked', 'Which plan?', 'PR #4876', '1m ago']);
   assert.deepEqual(meta(finished, now), ['done', '1m ago']);
   assert.deepEqual(meta({ agent: { text: '' }, id: 'A-1', title: 'T', issue: issue('A-1', 'unstarted') }, now), ['unstarted']);
@@ -602,7 +604,7 @@ test('agent slots break down into working, idle, not running and hidden', () => 
   const slots = slotsOf(tasks, new Set(['t:c-id']));
   assert.deepEqual(slots, { working: 1, idle: 1, dead: 2, hidden: 1 });
   assert.equal(slotSummary(slots), '1 working   1 idle   2 not running, d retires   1 hidden, H shows');
-  const screen = renderScreen({ tab: 3, rows: [], cursor: -1, working: 1, capacity: { used: 4, max: 8 }, slots, doneCount: 0, now: Date.now() }, 160, 24).map(plain);
+  const screen = renderScreen({ tab: TASKS_TAB, rows: [], cursor: -1, working: 1, capacity: { used: 4, max: 8 }, slots, doneCount: 0, now: Date.now() }, 160, 24).map(plain);
   assert.match(screen[1], /● 1 working {3}4\/8 agents {2}$/);
   assert.match(screen[4], /^ {2}agent slots 4\/8 {3}1 working {3}1 idle {3}2 not running, d retires {3}1 hidden, H shows/);
 });
@@ -634,16 +636,16 @@ test('the inbox leads with coordinator questions and dialogs, then merged PRs as
 test('working agents show Pi\'s spinner in their row and the header; other states keep their label', () => {
   const working = { kind: 'item', key: 't:a', id: 'a', title: 'A', project: 'p', agent: { text: '● working', tone: 'yellow', spin: true } };
   const done = { kind: 'item', key: 't:b', id: 'b', title: 'B', project: 'p', agent: { text: '✓ done', tone: 'green' } };
-  const state = { tab: 3, rows: [working, done], cursor: 0, working: 1, capacity: { used: 2, max: 8 }, doneCount: 0, now: Date.now(), spinner: SPINNER[3] };
+  const state = { tab: TASKS_TAB, rows: [working, done], cursor: 0, working: 1, capacity: { used: 2, max: 8 }, doneCount: 0, now: Date.now(), spinner: SPINNER[3] };
   const screen = renderScreen(state, 140, 24).map(plain);
   assert.match(screen[1], /⠸ 1 working/);
   assert.match(screen[6], /^▌ ⠸ A +p {2}a {2}$/);
   assert.match(screen[7], /^ {4}working +$/);
   assert.match(screen[8], /^ {2}● B +p {2}b {2}$/);
   assert.match(screen[9], /^ {4}done +$/);
-  assert.match(renderScreen({ ...state, working: 0, spinner: undefined }, 140, 24).map(plain)[1], /Machine {2,}2\/8 agents {2}$/);
+  assert.match(renderScreen({ ...state, working: 0, spinner: undefined }, 140, 24).map(plain)[1], /Tasks {2,}2\/8 agents {2}$/);
   assert.equal(applyProgramStatus(task('x', 'unknown'), [{ id: 'rex-task', state: 'working', msg: 'bash' }]).state, 'working');
-  assert.equal(items(buildView(3, { tasks: [applyProgramStatus(task('x', 'unknown'), [{ id: 'rex-task', state: 'working' }])], prs: [], records: [], linear: { status: 'ok', open: [], done: [] } }))[0].agent.spin, true);
+  assert.equal(items(buildView(TASKS_TAB, { tasks: [applyProgramStatus(task('x', 'unknown'), [{ id: 'rex-task', state: 'working' }])], prs: [], records: [], linear: { status: 'ok', open: [], done: [] } }))[0].agent.spin, true);
 });
 
 test('every repository directly under the workspace root is a candidate; linked worktrees are not', () => {
@@ -698,7 +700,7 @@ test('a started issue with no agent or PR is colored by its Linear state', async
   assert.deepEqual(agentLabel({ issue: { state: { name: 'Todo', type: 'unstarted' } } }), { text: '', tone: 'dim' });
 });
 
-test('the Machine tab leads with CPU and memory, lists stale and unsure processes apart, and stops only after a confirmation', () => {
+test('the Machine view leads with CPU and memory, lists stale and unsure processes apart, and stops only after a confirmation', () => {
   const process = (pid, status, reason) => ({ pid, start: 9, name: `server ${pid}`, comm: 'node', rss: 2 ** 30, cpu: 50, command: 'node server.js', cwd: '~/dev/app', ports: [3000], startedAt: Date.now() - 3600e3, status, reason });
   const machine = {
     at: Date.now(), cpu: { cores: 16, busy: 12, load: [1, 2, 3] },
@@ -706,13 +708,13 @@ test('the Machine tab leads with CPU and memory, lists stale and unsure processe
     attention: [process(1, 'stale', 'its Rex tab was closed'), process(2, 'unsure', 'no Rex tab or service owns it')],
     memoryTop: [process(3, 'protected', 'the Rex server')], cpuTop: [],
   };
-  assert.deepEqual(buildView(MACHINE_TAB, {}).map((row) => row.text), ['Reading this machine…']);
-  assert.match(buildView(MACHINE_TAB, { machine: { error: 'boom' } })[0].text, /Could not read this machine: boom/);
-  const rows = withoutHidden(buildView(MACHINE_TAB, { machine }), new Set());
+  assert.deepEqual(machineView(undefined).map((row) => row.text), ['Reading this machine…']);
+  assert.match(machineView({ error: 'boom' })[0].text, /Could not read this machine: boom/);
+  const rows = withoutHidden(machineView(machine), new Set());
   assert.equal(rows[0].text, 'CPU     ██░░░░░░░░░░░░░░░░░░ 12% busy   load 1.0 2.0 3.0 on 16 cores');
   assert.equal(rows[1].text, 'Memory  ██████░░░░░░░░░░░░░░ 8.7 GiB used of 28.7 GiB   20.0 GiB available');
   assert.equal(rows[2].text, 'Swap    ░░░░░░░░░░░░░░░░░░░░ 0.0 GiB used of 8.0 GiB');
-  const withHistory = withoutHidden(buildView(MACHINE_TAB, { machine: { ...machine, history: { cpu: [0, 50, 100], available: [30766690304, 0] } } }), new Set());
+  const withHistory = withoutHidden(machineView({ ...machine, history: { cpu: [0, 50, 100], available: [30766690304, 0] } }), new Set());
   assert.equal(withHistory[1].text, '        last 3 min ▁▅█  peak 100%');
   assert.equal(withHistory[3].text, '        last 2 min ▁█  peak 28.7 GiB');
   const items = rows.filter((row) => row.kind === 'item');
@@ -720,8 +722,9 @@ test('the Machine tab leads with CPU and memory, lists stale and unsure processe
   assert.deepEqual(actionsFor(items[0], []), [['enter', 'full command'], ['d', 'stop'], ['h', 'hide']]);
   assert.deepEqual(actionsFor(items[2], []), [['enter', 'full command'], ['h', 'hide']]);
   assert.deepEqual(meta(items[0], Date.now()), ['its Rex tab was closed', '1.0 GiB', '50% CPU', 'started 1h ago', '~/dev/app']);
-  const screen = renderScreen({ tab: MACHINE_TAB, rows, cursor: rows.indexOf(items[0]), counts: [0, 0, 0, 0, 0, 0, 0, 2], confirm: { kind: 'process-stop', process: items[0].process }, capacity: { used: 1, max: 8 }, now: Date.now() }, 120, 40).map(plain);
-  assert.match(screen[1], /Machine 2/);
+  const screen = renderScreen({ tab: TODAY_TAB, machineView: true, rows, cursor: rows.indexOf(items[0]), counts: [0], confirm: { kind: 'process-stop', process: items[0].process }, capacity: { used: 1, max: 8 }, now: Date.now() }, 120, 40).map(plain);
+  assert.match(screen[2], /^ +$/, 'no tab is underlined while Machine is open');
+  assert.match(screen[4], /^ {2}Machine {3}M or esc goes back/);
   assert.ok(screen.some((line) => /Stop server 1 \(pid 1\)\?/.test(line)));
   assert.ok(screen.some((line) => /kills it only if it is still running 6s later/.test(line)));
 });
@@ -746,4 +749,48 @@ test('the registry stamp changes when a task, PR, checkout or archive is added, 
   changed(() => rmSync(join(roots[0], 'a.json')));
   const settled = registryStamp(roots);
   assert.equal(registryStamp(roots), settled);
+});
+
+test('x expands the backlog on Issues and stopped, archived and done work on Tasks separately; M opens Machine and esc or a tab leaves it', () => {
+  const app = Object.create(LinearApp.prototype);
+  const polled = [];
+  Object.assign(app, { state: { tab: TASKS_TAB, more: {}, rows: [], cursor: -1, selected: {} }, draw() {}, pollMachine: () => polled.push(1), status() {} });
+  app.listKey('x');
+  assert.deepEqual(app.state.more, { [TASKS_TAB]: true });
+  app.state.tab = ISSUES_TAB;
+  app.listKey('x');
+  assert.deepEqual(app.state.more, { [TASKS_TAB]: true, [ISSUES_TAB]: true });
+  app.listKey('M');
+  assert.equal(app.state.machineView, true);
+  assert.equal(polled.length, 1);
+  assert.deepEqual(legend(app.state).map(([key]) => key), ['M', 'r', '?', 'q']);
+  app.listKey('x');
+  assert.equal(app.state.more[ISSUES_TAB], true, 'x does nothing inside Machine');
+  app.listKey('escape');
+  assert.equal(app.state.machineView, false);
+  app.listKey('M');
+  app.listKey('4');
+  assert.deepEqual([app.state.machineView, app.state.tab], [false, TASKS_TAB]);
+  app.ask = (label, submit) => submit('refunds');
+  app.state.more = {};
+  app.listKey('f');
+  assert.deepEqual([app.state.archiveFilter, app.state.more[TASKS_TAB]], ['refunds', true]);
+  assert.ok(legend({ ...app.state, records: [] }).some(([key, label]) => key === 'f' && label === 'filter archive'));
+});
+
+test('Tasks puts queued work first, then running tasks by repository, and folds stopped, archived and done work into one line', () => {
+  const tasks = [task('ui-fix', 'working'), task('old-run', 'stopped', { stopConfirmed: true })];
+  const archive = [{ id: 'a1', name: 'old', branch: 'jal/old', archivedAt: new Date().toISOString(), repository: '/r/platform' }];
+  const work = emptyWork();
+  addWork(work, { title: 'Toast wraps' });
+  addWork(work, { title: 'Old fix' });
+  changeWork(work, 'w2', { state: 'done' });
+  const data = { tasks, prs: [], records: [], archive, work, linear: { status: 'ok', open: [], done: [] } };
+  const rows = buildView(TASKS_TAB, data);
+  assert.deepEqual(rows.filter((row) => row.kind === 'section').map((row) => row.title), ['Queued fixes', 'platform']);
+  assert.equal(rows.at(-1).text, '1 stopped, 1 archived, 1 done or dropped fix   x shows them');
+  const all = buildView(TASKS_TAB, data, { showStopped: true });
+  assert.deepEqual(all.filter((row) => row.kind === 'section').map((row) => row.title), ['Queued fixes', 'Done or dropped fixes', 'platform', 'Archived today']);
+  assert.equal(items(buildView(TASKS_TAB, data, { showStopped: true, filter: 'nothing-matches' })).some((row) => row.archive), false);
+  assert.equal(buildView(TASKS_TAB, { ...data, tasks: [], archive: [], work: undefined })[0].text, 'No tasks yet. n starts one, w queues a fix.');
 });

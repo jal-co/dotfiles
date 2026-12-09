@@ -15,7 +15,7 @@ import { RexWorktrees } from './worktrees.ts';
 import { loadPersistentConfig } from '../host/maestro/core/config/persistent-config.ts';
 import { getSubagentsConfigDir, getSubagentsConfigExamplePath } from '../host/pi-extension/subagents/config-path.ts';
 import {
-  ARCHIVE_TAB, MACHINE_TAB, SEARCH_TAB, TABS, WORK_TAB, applyProgramStatus, size, coordinatorAsk, brief, buildView, capacityOf, checkoutOf, defaultBase, findIssues, hiddenView, inbox, issueBrief, issueReference, launchParams, linkedTask, live,
+  SEARCH_TAB, TABS, TASKS_TAB, TODAY_TAB, applyProgramStatus, machineView, size, coordinatorAsk, buildView, capacityOf, checkoutOf, defaultBase, findIssues, hiddenView, inbox, issueBrief, issueReference, launchParams, linkedTask, live,
   createProject, directCheckout, loadLinear, moveCursor, partlyCleaned, readLinearConfig, saveRepository, slugFor, stashed, taskBrief, withoutHidden,
 } from './linear.mjs';
 import { confident, githubRepository, knownRepositories, rankRepositories } from './repositories.mjs';
@@ -127,32 +127,32 @@ export function fitKeys(pairs, width) {
 }
 const HELP = [
   ['↑ ↓  j k', 'move'],
-  ['tab  1-9', 'switch tabs'],
+  ['tab  1-4', 'switch tabs'],
   ['← →', 'brief or list on Today'],
   ['enter', 'focus, open PR or launch'],
   ['n', 'new task from a goal'],
   ['w', 'queue a fix from one sentence; starts nothing'],
-  ['b  m  space', 'Work: new batch, move a fix, check off'],
+  ['b  m  space', 'Tasks: new batch, move a fix, check off'],
   ['/', 'search or paste a link'],
   ['c', 'type to the coordinator'],
   ['s', 'message the selected agent'],
   ['u', 'resume a crashed or stashed agent'],
   ['z', 'stash: stop the agent, keep everything to resume later'],
-  ['d', 'stop or retire the agent; on Machine, stop a stale process'],
+  ['d', 'stop or retire the agent; in Machine, stop a stale process'],
   ['D', 'stop, remove checkout'],
   ['F', 'force clean up a stuck task, best effort'],
   ['a', 'clean up all merged'],
   ['h', 'hide, or unhide in Hidden'],
-  ['H', 'open or close Hidden'],
+  ['H  M', 'open or close Hidden, or Machine: CPU, memory, stale processes'],
   ['N', 'launch: start a new project in ~/dev'],
-  ['enter', 'Archive: reopen the conversation'],
-  ['v', 'Archive: read the transcript'],
+  ['enter', 'archived task: reopen the conversation'],
+  ['v  f', 'archived task: read the transcript; on Tasks, filter the archive'],
   ['y', 'answer the coordinator yes'],
   ['K', 'keep a merged task, no cleanup'],
   ['o', 'open PR or Linear issue'],
   ['l', 'open the Linear issue'],
   ['r', 'refresh Linear and tasks'],
-  ['x', 'show or hide stopped tasks'],
+  ['x', 'Issues: show the backlog; Tasks: show stopped, archived and done work'],
   ['?', 'show or hide this list'],
   ['q  ctrl+c', 'quit'],
   ['esc', 'cancel; never quits'],
@@ -169,8 +169,10 @@ export function legend(state) {
   const selected = state.rows?.[state.cursor];
   const item = selected?.kind === 'item' ? selected : undefined;
   if (state.hiddenView) return [...(item ? [['h', 'unhide']] : []), ['H', 'back'], ['?', 'keys'], ['q', 'quit']];
+  if (state.machineView) return [...(item ? actionsFor(item, state.records ?? [], state.cleanupFailed) : []), ['M', 'back'], ['r', 'refresh'], ['?', 'keys'], ['q', 'quit']];
   const actions = item ? actionsFor(item, state.records ?? [], state.cleanupFailed) : [];
-  const globals = [['n', 'new'], ['w', 'queue fix'], ...(state.tab === WORK_TAB ? [['b', 'new batch']] : []), ['/', state.tab === ARCHIVE_TAB ? 'filter' : 'search'], ['c', 'coordinator'], ['H', 'hidden'], ['r', 'refresh'], ['?', 'keys'], ['q', 'quit']];
+  const tasks = state.tab === TASKS_TAB;
+  const globals = [['n', 'new'], ['w', 'queue fix'], ...(tasks ? [['b', 'new batch']] : []), ...(tasks && state.more?.[TASKS_TAB] ? [['f', 'filter archive']] : []), ['/', 'search'], ['c', 'coordinator'], ['H', 'hidden'], ['M', 'machine'], ['r', 'refresh'], ['?', 'keys'], ['q', 'quit']];
   return [...actions, ...globals.filter(([key]) => !actions.some(([taken]) => taken === key))];
 }
 
@@ -302,14 +304,14 @@ function confirmLines(confirm) {
 export function tabCells(state) {
   const names = [...TABS, ...(state.search ? ['Search'] : [])];
   return [[MARGIN], ...names.flatMap((name, index) => {
-    const active = index === state.tab && !state.hiddenView;
-    const count = (index === 0 || index === MACHINE_TAB) && state.counts?.[index] ? ` ${state.counts[index]}` : '';
+    const active = index === state.tab && !state.hiddenView && !state.machineView;
+    const count = index === 0 && state.counts?.[0] ? ` ${state.counts[0]}` : '';
     return [[name, active ? 'bold' : 'dim'], [count, 'yellow'], [index === names.length - 1 ? '' : '    ']];
   })];
 }
 
 function underline(tabs, state, width) {
-  if (state.hiddenView) return line([], width);
+  if (state.hiddenView || state.machineView) return line([], width);
   const offset = tabs.slice(0, 1 + 3 * state.tab).reduce((sum, [text]) => sum + columns(text), 0);
   const size = columns(tabs[1 + 3 * state.tab][0]) + columns(tabs[2 + 3 * state.tab][0]);
   return line([[' '.repeat(offset)], ['▔'.repeat(size), 'bold']], width);
@@ -317,9 +319,12 @@ function underline(tabs, state, width) {
 
 function context(state) {
   if (state.hiddenView) return [['Hidden', 'bold'], [`${GAP}h unhides${GAP}H goes back`, 'dim']];
-  if (state.tab === 4) return [['Brief', state.mode === 'brief' ? 'bold' : 'dim'], [GAP], ['List', state.mode === 'list' ? 'bold' : 'dim']];
-  if (state.tab === 3) return [[`agent slots ${state.capacity.used}/${state.capacity.max}${GAP}${slotSummary(state.slots)}`, state.slots?.dead ? 'yellow' : 'dim']];
-  if (state.tab === ARCHIVE_TAB && state.archiveFilter) return [[`filtered by “${state.archiveFilter}”${GAP}/ changes it`, 'dim']];
+  if (state.machineView) return [['Machine', 'bold'], [`${GAP}M or esc goes back`, 'dim']];
+  if (state.tab === TODAY_TAB) return [['Brief', state.mode === 'brief' ? 'bold' : 'dim'], [GAP], ['List', state.mode === 'list' ? 'bold' : 'dim']];
+  if (state.tab === TASKS_TAB) {
+    const filter = state.more?.[TASKS_TAB] && state.archiveFilter ? `${GAP}archive filtered by “${state.archiveFilter}”, f changes it` : '';
+    return [[`agent slots ${state.capacity.used}/${state.capacity.max}${GAP}${slotSummary(state.slots)}`, state.slots?.dead ? 'yellow' : 'dim'], [filter, 'dim']];
+  }
   return undefined;
 }
 
@@ -389,7 +394,7 @@ const editorTheme = {
 export class LinearApp {
   constructor({ origin = process.env.REX_COORDINATOR_CWD ?? join(homedir(), 'rex-coord') } = {}) {
     this.origin = origin;
-    this.state = { tab: 4, mode: 'brief', showStopped: false, selected: {}, rows: [], cursor: -1, cleanupFailed: new Set() };
+    this.state = { tab: TODAY_TAB, mode: 'brief', more: {}, selected: {}, rows: [], cursor: -1, cleanupFailed: new Set() };
     this.linear = { status: 'loading', message: 'Loading Linear issues…', open: [], done: [] };
     this.pending = new Map();
     this.bases = new Map();
@@ -660,14 +665,12 @@ export class LinearApp {
     const { state } = this;
     state.rows = state.hiddenView
       ? hiddenView(data, this.hidden, { search: state.search })
-      : withoutHidden(buildView(state.tab, data, { mode: state.tab === 4 ? state.mode : 'brief', showStopped: state.showStopped, search: state.search, filter: state.archiveFilter }), this.hidden);
+      : withoutHidden(state.machineView ? machineView(data.machine) : buildView(state.tab, data, { mode: state.tab === TODAY_TAB ? state.mode : 'brief', showStopped: Boolean(state.more[state.tab]), search: state.search, filter: state.archiveFilter }), this.hidden);
     const found = state.rows.findIndex((row) => row.kind === 'item' && row.key === state.selected[this.slot()]);
     state.cursor = found === -1 ? moveCursor(state.rows, -1, 0) : found;
     this.remember();
-    state.doneCount = brief(data).done.length;
     state.inboxCount = this.inboxCount();
-    const count = (tab) => withoutHidden(buildView(tab, data, { showStopped: false }), this.hidden).filter((row) => row.kind === 'item').length;
-    state.counts = [state.inboxCount, count(1), count(2), data.tasks.filter(live).length, state.doneCount, count(WORK_TAB), data.archive.length, this.machine?.attention?.length, state.search?.issues?.length];
+    state.counts = [state.inboxCount];
     state.working = data.tasks.filter((task) => live(task) && task.state === 'working').length;
     state.capacity = capacityOf(this.data.tasks, this.origin, [], readMaxAgents());
     state.slots = slotsOf(data.tasks, this.hidden);
@@ -676,7 +679,7 @@ export class LinearApp {
     state.now = Date.now();
   }
 
-  slot() { return this.state.hiddenView ? 'hidden' : this.state.tab; }
+  slot() { return this.state.hiddenView ? 'hidden' : this.state.machineView ? 'machine' : this.state.tab; }
 
   noteCleanup(entry, result) {
     if (!entry.key || result.outcome === 'duplicate') return;
@@ -738,7 +741,7 @@ export class LinearApp {
     void this.pollStatus();
     this.machineTimer = setInterval(() => { void this.pollMachines(); }, 20_000);
     void this.pollMachines();
-    this.ownMachineTimer = setInterval(() => { if (this.state.tab === MACHINE_TAB || Date.now() - (this.machine?.at ?? 0) > 60_000) void this.pollMachine(); }, 5_000);
+    this.ownMachineTimer = setInterval(() => { if (this.state.machineView || Date.now() - (this.machine?.at ?? 0) > 60_000) void this.pollMachine(); }, 5_000);
     void this.pollMachine();
     this.reload = setInterval(() => { void this.refreshLinear(); }, 5 * 60_000);
     for (const signal of ['SIGTERM', 'SIGHUP']) process.once(signal, () => { this.stop(); process.exit(0); });
@@ -853,7 +856,7 @@ export class LinearApp {
     const { state } = this;
     const count = TABS.length + (state.search ? 1 : 0);
     if (name === '?') { state.help = true; return this.draw(); }
-    if (name === 'escape' && state.hiddenView) { state.hiddenView = false; return this.draw(); }
+    if (name === 'escape' && (state.hiddenView || state.machineView)) { state.hiddenView = false; state.machineView = false; return this.draw(); }
     if (name === 'escape') return this.status('dim', 'Press q to quit.');
     if (name === 'q' || name === 'ctrl-c') { this.stop(); process.exit(0); }
     if (['up', 'down', 'k', 'j', 'page-up', 'page-down'].includes(name)) {
@@ -864,13 +867,20 @@ export class LinearApp {
     if ((/^[1-9]$/.test(name) && Number(name) <= count) || name === 'tab' || name === 'shift-tab') {
       state.tab = /^[1-9]$/.test(name) ? Number(name) - 1 : (state.tab + (name === 'tab' ? 1 : count - 1)) % count;
       state.hiddenView = false;
+      state.machineView = false;
       state.status = undefined;
-      if (state.tab === MACHINE_TAB) void this.pollMachine();
       return this.draw();
     }
-    if ((name === 'left' || name === 'right') && state.tab === 4) { state.mode = state.mode === 'brief' ? 'list' : 'brief'; return this.draw(); }
-    if (name === 'x') { state.showStopped = !state.showStopped; return this.draw(); }
-    if (name === 'H') { state.hiddenView = !state.hiddenView; state.status = undefined; return this.draw(); }
+    if ((name === 'left' || name === 'right') && state.tab === TODAY_TAB) { state.mode = state.mode === 'brief' ? 'list' : 'brief'; return this.draw(); }
+    if (name === 'x' && !state.hiddenView && !state.machineView) { state.more[state.tab] = !state.more[state.tab]; return this.draw(); }
+    if (name === 'H') { state.hiddenView = !state.hiddenView; state.machineView = false; state.status = undefined; return this.draw(); }
+    if (name === 'M') {
+      state.machineView = !state.machineView;
+      state.hiddenView = false;
+      state.status = undefined;
+      if (state.machineView) void this.pollMachine();
+      return this.draw();
+    }
     if (name === 'r') {
       this.data = this.snapshot();
       this.status('dim', 'Refreshing…');
@@ -879,8 +889,10 @@ export class LinearApp {
     const item = state.rows[state.cursor]?.kind === 'item' ? state.rows[state.cursor] : undefined;
     if (name === 'n') return this.ask('new task, what should it do?', (goal) => this.newTask(goal));
     if (name === 'w') return this.queueFix();
-    if (name === 'b' && state.tab === WORK_TAB) return this.newBatch();
-    if (name === '/' && state.tab === ARCHIVE_TAB) return this.ask('filter the archive', (text) => { state.archiveFilter = text; state.selected[state.tab] = undefined; this.draw(); }, state.archiveFilter ?? '', { verb: 'filter' });
+    if (name === 'b' && state.tab === TASKS_TAB) return this.newBatch();
+    if (name === 'f' && state.tab === TASKS_TAB) {
+      return this.ask('filter the archive', (text) => { state.archiveFilter = text; state.more[TASKS_TAB] = true; state.selected[state.tab] = undefined; this.draw(); }, state.archiveFilter ?? '', { verb: 'filter' });
+    }
     if (name === '/') return this.ask('search Linear or paste an issue link', (text) => this.search(text));
     if (name === 'c') {
       const cleanup = item?.pr?.state === 'MERGED' && item.pr.cleanup === 'pending' ? `Clean up ${item.task?.name ?? 'the task'} now that ${item.pr.url} is merged.` : '';

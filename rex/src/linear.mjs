@@ -10,10 +10,10 @@ import { meter, sparkline } from './machine.mjs';
 const run = promisify(execFile);
 const reference = /^op:\/\/[^/\r\n]+\/[^/\r\n]+\/([^/\r\n]+\/)?[^/\r\n]+$/;
 
-export const TABS = ['Inbox', 'Issues', 'Backlog', 'Sessions', 'Today', 'Work', 'Archive', 'Machine'];
-export const WORK_TAB = 5;
-export const ARCHIVE_TAB = 6;
-export const MACHINE_TAB = 7;
+export const TABS = ['Inbox', 'Today', 'Issues', 'Tasks'];
+export const TODAY_TAB = 1;
+export const ISSUES_TAB = 2;
+export const TASKS_TAB = 3;
 export const SEARCH_TAB = TABS.length;
 const AGENT = {
   blocked: ['! blocked', 'red'],
@@ -255,22 +255,45 @@ export function readyToLand(doc) {
   return (doc?.entries ?? []).filter((entry) => entry.kind === 'batch' && entry.state === 'open' && workStatus(doc, entry) === 'ready');
 }
 
+const closedWork = (doc, batches) => doc.entries.filter((entry) => isClosed(entry) && (entry.kind === 'batch' || (entry.kind === 'fix' && !batches.includes(batchOf(doc, entry.id)))));
+
 export function workView(data, { showStopped = false } = {}) {
   const doc = data.work;
   if (doc?.error) return [note(doc.error, 'red')];
-  if (!doc?.entries.length) return [note('Nothing queued. w queues a fix from one sentence, b starts a batch.')];
+  if (!doc?.entries.length) return [];
   const batchRows = (batch) => [workItem(doc, batch), ...batch.members.map((member) => workItem(doc, findWork(doc, member.id), batch)), ...batch.steps.map((step, index) => stepItem(batch, step, index))];
   const open = doc.entries.filter((entry) => !isClosed(entry));
   const batches = open.filter((entry) => entry.kind === 'batch');
   const ready = batches.filter((entry) => workStatus(doc, entry) === 'ready');
   const loose = (entry) => entry.kind === 'fix' && !batches.includes(batchOf(doc, entry.id));
-  const closed = doc.entries.filter((entry) => isClosed(entry) && (entry.kind === 'batch' || loose(entry)));
   return [
     ...section('Ready to land', ready.flatMap(batchRows)),
     ...section('Batches', batches.filter((entry) => !ready.includes(entry)).flatMap(batchRows)),
-    ...section('Fixes', open.filter(loose).map((entry) => workItem(doc, entry))),
-    ...(showStopped ? section('Done or dropped', closed.map((entry) => workItem(doc, entry))) : closed.length ? [note(`${closed.length} done or dropped   x shows them`)] : []),
+    ...section('Queued fixes', open.filter(loose).map((entry) => workItem(doc, entry))),
+    ...(showStopped ? section('Done or dropped fixes', closedWork(doc, batches).map((entry) => workItem(doc, entry))) : []),
   ];
+}
+
+const plural = (count, word) => `${count} ${word}${count === 1 ? '' : /(s|x)$/.test(word) ? 'es' : 's'}`;
+
+export function tasksView(data, { showStopped = false, filter = '', now = Date.now() } = {}) {
+  const doc = data.work;
+  const closed = doc?.entries?.length ? closedWork(doc, doc.entries.filter((entry) => entry.kind === 'batch' && !isClosed(entry))).length : 0;
+  const shelf = data.tasks.filter((task) => task.stashed).sort((a, b) => b.stashed.at - a.stashed.at);
+  const residue = data.tasks.filter((task) => !task.stashed && partlyCleaned(task)).sort((a, b) => b.forced.at - a.forced.at);
+  const rest = data.tasks.filter((task) => !task.stashed && !partlyCleaned(task));
+  const shown = rest.filter((task) => showStopped || live(task)).sort((a, b) => rank(a.state) - rank(b.state) || a.name.localeCompare(b.name));
+  const stopped = rest.length - shown.length;
+  const archived = data.archive?.length ?? 0;
+  const more = [stopped && `${stopped} stopped`, archived && `${archived} archived`, closed && plural(closed, 'done or dropped fix')].filter(Boolean);
+  const rows = [...workView(data, { showStopped }),
+    ...grouped(shown.map((task) => taskItem(task, data)), (item) => item.project),
+    ...section('Stashed', shelf.map((task) => taskItem(task, data))),
+    ...section('Partly cleaned up', residue.map((task) => taskItem(task, data))),
+    ...(showStopped && archived ? archiveView(data, { filter, now }) : []),
+    ...(!showStopped && more.length ? [note(`${more.join(', ')}   x shows them`)] : []),
+    ...remoteSections(data.remote, showStopped)];
+  return data.tasks.length || doc?.entries?.length || doc?.error || archived ? rows : [note('No tasks yet. n starts one, w queues a fix.'), ...rows];
 }
 
 function grouped(items, key) {
@@ -356,8 +379,8 @@ export function archiveView(data, { filter = '', now = Date.now() } = {}) {
   const when = (item) => Date.parse(item.archive.archivedAt);
   return [
     ...section('Archived today', items.filter((item) => when(item) >= today)),
-    ...section('Earlier this week', items.filter((item) => when(item) < today && when(item) >= week)),
-    ...section('Older', items.filter((item) => when(item) < week)),
+    ...section('Archived this week', items.filter((item) => when(item) < today && when(item) >= week)),
+    ...section('Archived earlier', items.filter((item) => when(item) < week)),
   ];
 }
 
@@ -382,42 +405,23 @@ export function remoteSections(remote = {}, showStopped = false) {
 }
 
 export function buildView(tab, data, { mode = 'brief', showStopped = false, now = Date.now(), search, filter } = {}) {
-  if (tab === ARCHIVE_TAB) return archiveView(data, { filter, now });
-  if (tab === MACHINE_TAB) return machineView(data.machine);
   if (tab === 0) {
     const { coordinator, asked, broken, review, merged, landing, flagged, count } = inbox(data);
     if (!count) return [note('Nothing needs you right now.')];
     return [...section('Coordinator asks', coordinator), ...section('Agents asking', asked), ...section('Approve cleanup', merged), ...section('Failed or crashed', broken), ...section('Ready for review', review), ...section('Ready to land', landing), ...section('Check work', flagged)];
   }
-  if (tab === WORK_TAB) return workView(data, { showStopped });
+  if (tab === TASKS_TAB) return tasksView(data, { showStopped, filter, now });
   if (tab === SEARCH_TAB) {
     if (!search) return [note('Press / to search Linear or paste an issue link.')];
     if (search.status) return [note(search.status, search.tone ?? 'dim')];
     return search.issues.length ? section(`Results for “${cleanText(search.query)}”`, search.issues.map((issue) => issueItem(issue, data))) : [note(`No issues match “${cleanText(search.query)}”.`)];
   }
-  tab -= 1;
-  const unavailable = data.linear.status === 'ok' ? undefined : data.linear.message.split('\n').map((line) => note(line, data.linear.status === 'error' ? 'red' : 'yellow'));
-  if (tab === 0 || tab === 1) {
-    if (unavailable) return unavailable;
-    if (tab === 0) {
-      const of = (type) => data.linear.open.filter((issue) => issue.state.type === type).sort(byPriority).map((issue) => issueItem(issue, data));
-      return [...section('In progress', of('started').filter((item) => !landed(item)), 'Nothing started.'), ...section('Todo', of('unstarted'), 'No todo issues.')];
-    }
-    const backlog = data.linear.open.filter((issue) => ['backlog', 'triage'].includes(issue.state.type)).sort(byPriority).map((issue) => issueItem(issue, data));
-    return backlog.length ? grouped(backlog, (item) => item.project) : [note('Your backlog is empty.')];
-  }
-  if (tab === 2) {
-    if (!data.tasks.length) return [note('No tracked Rex tasks yet.'), ...remoteSections(data.remote, showStopped)];
-    const shelf = data.tasks.filter((task) => task.stashed).sort((a, b) => b.stashed.at - a.stashed.at);
-    const residue = data.tasks.filter((task) => !task.stashed && partlyCleaned(task)).sort((a, b) => b.forced.at - a.forced.at);
-    const rest = data.tasks.filter((task) => !task.stashed && !partlyCleaned(task));
-    const shown = rest.filter((task) => showStopped || live(task)).sort((a, b) => rank(a.state) - rank(b.state) || a.name.localeCompare(b.name));
-    const hidden = rest.length - shown.length;
-    return [...grouped(shown.map((task) => taskItem(task, data)), (item) => item.project),
-      ...section('Stashed', shelf.map((task) => taskItem(task, data))),
-      ...section('Partly cleaned up', residue.map((task) => taskItem(task, data))),
-      ...(hidden ? [note(`${hidden} stopped task${hidden === 1 ? '' : 's'} hidden · x shows them`)] : []),
-      ...remoteSections(data.remote, showStopped)];
+  if (tab === ISSUES_TAB) {
+    if (data.linear.status !== 'ok') return data.linear.message.split('\n').map((line) => note(line, data.linear.status === 'error' ? 'red' : 'yellow'));
+    const of = (types) => data.linear.open.filter((issue) => types.includes(issue.state.type)).sort(byPriority).map((issue) => issueItem(issue, data));
+    const backlog = of(['backlog', 'triage']);
+    return [...section('In progress', of(['started']).filter((item) => !landed(item)), 'Nothing started.'), ...section('Todo', of(['unstarted']), 'No todo issues.'),
+      ...(showStopped ? section('Backlog', backlog, 'Your backlog is empty.') : backlog.length ? [note(`${plural(backlog.length, 'issue')} in the backlog   x shows them`)] : [])];
   }
   const { inProgress, next, done } = brief(data, now);
   if (mode === 'list') {
@@ -426,7 +430,7 @@ export function buildView(tab, data, { mode = 'brief', showStopped = false, now 
   }
   return [
     ...section('In progress', inProgress, 'Nothing in flight.'),
-    ...section('Up next', next, unavailable ? data.linear.message.split('\n')[0] : 'No todo issues waiting.'),
+    ...section('Up next', next, data.linear.status === 'ok' ? 'No todo issues waiting.' : data.linear.message.split('\n')[0]),
     ...section('Done since yesterday', done, 'Nothing finished since yesterday.'),
   ];
 }
@@ -484,6 +488,7 @@ export function hiddenView(data, hidden, { search } = {}) {
   for (const tab of [...TABS.keys(), SEARCH_TAB]) {
     for (const row of buildView(tab, data, { showStopped: true, search })) if (row.kind === 'item' && hidden.has(row.key) && !seen.has(row.key)) seen.set(row.key, row);
   }
+  for (const row of machineView(data.machine)) if (row.kind === 'item' && hidden.has(row.key) && !seen.has(row.key)) seen.set(row.key, row);
   return section('Hidden', [...seen.values()], 'Nothing hidden. Press h on a row to hide it.');
 }
 

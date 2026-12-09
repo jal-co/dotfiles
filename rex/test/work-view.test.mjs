@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { stripVTControlCharacters as plain } from 'node:util';
 import { test } from 'node:test';
-import { TABS, WORK_TAB, buildView, inbox, withoutHidden } from '../src/linear.mjs';
+import { TABS, TASKS_TAB, buildView, inbox, withoutHidden } from '../src/linear.mjs';
 import { LinearApp, actionsFor, legend, renderScreen } from '../src/linear-tui.mjs';
 import { addWork, changeWork, readWork, recordRelease, updateWork } from '../src/work.ts';
 
@@ -34,16 +34,16 @@ const land = () => updateWork((doc) => {
   recordRelease(doc, 'w3', { version: '1.4.0', evidence: 'changelog lists both', included: ['w1', 'w2'] });
 }).doc;
 
-test('Work sits before Archive and Machine comes last, so the other tab keys keep their numbers', () => {
-  assert.deepEqual(TABS, ['Inbox', 'Issues', 'Backlog', 'Sessions', 'Today', 'Work', 'Archive', 'Machine']);
-  assert.equal(TABS[WORK_TAB], 'Work');
+test('four tabs, with queued work at the top of Tasks', () => {
+  assert.deepEqual(TABS, ['Inbox', 'Today', 'Issues', 'Tasks']);
+  assert.equal(TABS[TASKS_TAB], 'Tasks');
 });
 
-test('the Work tab groups a batch with its included fixes and steps, and counts batches not children', (context) => {
+test('Tasks groups a batch with its included fixes and steps, and counts batches not children', (context) => {
   const work = fixture(context);
-  const rows = buildView(WORK_TAB, { ...base, work });
+  const rows = buildView(TASKS_TAB, { ...base, work });
   const sections = rows.filter((row) => row.kind === 'section').map((row) => [row.title, row.count]);
-  assert.deepEqual(sections, [['Batches', 1], ['Fixes', 1]]);
+  assert.deepEqual(sections, [['Batches', 1], ['Queued fixes', 1]]);
   assert.deepEqual(items(rows).map((row) => [row.id, row.title, row.agent.text]), [
     ['w3', 'Update Platform playground', '◌ waiting'],
     ['w1', '↳ Alert template card alignment', '○ open'],
@@ -54,31 +54,31 @@ test('the Work tab groups a batch with its included fixes and steps, and counts 
     ['step 4', '↳ Open one PR', ''],
     ['w4', 'Toast overflow should wrap upstream', '○ open'],
   ]);
-  const ready = buildView(WORK_TAB, { ...base, work: land() });
+  const ready = buildView(TASKS_TAB, { ...base, work: land() });
   assert.equal(ready[0].title, 'Ready to land');
   assert.equal(ready[0].count, 1);
-  assert.deepEqual(buildView(WORK_TAB, { ...base, work: { version: 1, next: 1, entries: [] } })[0].text, 'Nothing queued. w queues a fix from one sentence, b starts a batch.');
-  assert.deepEqual(buildView(WORK_TAB, { ...base, work: { error: 'Work queue unreadable: bad', entries: [] } }), [{ kind: 'note', text: 'Work queue unreadable: bad', tone: 'red' }]);
+  assert.deepEqual(buildView(TASKS_TAB, { ...base, work: { version: 1, next: 1, entries: [] } })[0].text, 'No tasks yet. n starts one, w queues a fix.');
+  assert.deepEqual(buildView(TASKS_TAB, { ...base, work: { error: 'Work queue unreadable: bad', entries: [] } }), [{ kind: 'note', text: 'Work queue unreadable: bad', tone: 'red' }]);
 });
 
 test('hiding a batch hides its children; done work moves behind x', (context) => {
   fixture(context);
   const work = updateWork((doc) => changeWork(doc, 'w4', { state: 'done' })).doc;
-  const rows = withoutHidden(buildView(WORK_TAB, { ...base, work }), new Set(['w:w3']));
+  const rows = withoutHidden(buildView(TASKS_TAB, { ...base, work }), new Set(['w:w3']));
   assert.deepEqual(items(rows), []);
-  assert.equal(rows.at(-1).text, '1 done or dropped   x shows them');
-  assert.deepEqual(items(buildView(WORK_TAB, { ...base, work }, { showStopped: true })).at(-1).id, 'w4');
+  assert.equal(rows.at(-1).text, '1 done or dropped fix   x shows them');
+  assert.deepEqual(items(buildView(TASKS_TAB, { ...base, work }, { showStopped: true })).at(-1).id, 'w4');
 });
 
-test('a fix reopened after its batch is done stays visible under Fixes', (context) => {
+test('a fix reopened after its batch is done stays visible under Queued fixes', (context) => {
   fixture(context);
   land();
   updateWork((doc) => changeWork(doc, 'w3', { check: [1, 2, 3, 4], state: 'done' }));
   const work = updateWork((doc) => changeWork(doc, 'w1', { state: 'open' })).doc;
-  const rows = buildView(WORK_TAB, { ...base, work });
+  const rows = buildView(TASKS_TAB, { ...base, work });
   assert.deepEqual(items(rows).map((row) => row.id), ['w1', 'w4']);
-  assert.equal(rows.at(-1).text, '2 done or dropped   x shows them');
-  assert.deepEqual(items(buildView(WORK_TAB, { ...base, work }, { showStopped: true })).map((row) => row.id), ['w1', 'w4', 'w2', 'w3']);
+  assert.equal(rows.at(-1).text, '2 done or dropped fixes   x shows them');
+  assert.deepEqual(items(buildView(TASKS_TAB, { ...base, work }, { showStopped: true })).map((row) => row.id), ['w1', 'w4', 'w2', 'w3']);
 });
 
 test('heartbeat flags show on the row, reach the Inbox and K dismisses them', (context) => {
@@ -114,8 +114,8 @@ test('only an open batch with nothing blocking it reaches the Inbox', (context) 
 
 test('rows show what blocks a batch and keep step rows to one line', (context) => {
   const work = fixture(context);
-  const rows = buildView(WORK_TAB, { ...base, work });
-  const state = { tab: WORK_TAB, rows, cursor: 1, working: 0, capacity: { used: 0, max: 8 }, counts: [], now: Date.now(), records: [] };
+  const rows = buildView(TASKS_TAB, { ...base, work });
+  const state = { tab: TASKS_TAB, rows, cursor: 1, working: 0, capacity: { used: 0, max: 8 }, counts: [], now: Date.now(), records: [] };
   const screen = renderScreen(state, 160, 40).map(plain);
   const batch = screen.findIndex((text) => text.includes('Update Platform playground'));
   assert.match(screen[batch], /▌ ● Update Platform playground +platform {2}w3 {2}$/);
@@ -128,22 +128,22 @@ test('rows show what blocks a batch and keep step rows to one line', (context) =
 
 test('each work row offers only the keys that apply to it', (context) => {
   const work = fixture(context);
-  const rows = items(buildView(WORK_TAB, { ...base, work }));
+  const rows = items(buildView(TASKS_TAB, { ...base, work }));
   const keys = (row) => actionsFor(row, []).map(([key, label]) => `${key} ${label}`);
   assert.deepEqual(keys(rows.find((row) => row.id === 'w1')), ['enter start', 'space done', 'm batch', 'd drop', 'o PR', 'h hide']);
   assert.deepEqual(keys(rows.find((row) => row.id === 'step 1')), ['enter check', 'h hide']);
   assert.deepEqual(keys(rows.find((row) => row.id === 'w4')), ['enter start', 'space done', 'm batch', 'd drop', 'h hide']);
   const dropped = updateWork((doc) => changeWork(doc, 'w4', { state: 'dropped' })).doc;
-  const row = items(buildView(WORK_TAB, { ...base, work: dropped }, { showStopped: true })).find((entry) => entry.id === 'w4');
+  const row = items(buildView(TASKS_TAB, { ...base, work: dropped }, { showStopped: true })).find((entry) => entry.id === 'w4');
   assert.deepEqual(keys(row), ['u reopen', 'h hide']);
-  assert.deepEqual(legend({ tab: 0, rows: [], records: [] }).map(([key]) => key), ['n', 'w', '/', 'c', 'H', 'r', '?', 'q']);
+  assert.deepEqual(legend({ tab: 0, rows: [], records: [] }).map(([key]) => key), ['n', 'w', '/', 'c', 'H', 'M', 'r', '?', 'q']);
 });
 
 test('command center keys queue, check off, move, drop and reopen work without starting anything', (context) => {
   fixture(context);
   const app = Object.create(LinearApp.prototype);
   Object.assign(app, {
-    state: { tab: WORK_TAB, rows: [], cursor: -1, selected: {} }, data: { work: readWork() },
+    state: { tab: TASKS_TAB, rows: [], cursor: -1, selected: {} }, data: { work: readWork() },
     linear: { open: [{ identifier: 'PLTFRM-12', url: 'https://linear.app/x/issue/PLTFRM-12' }], done: [] }, hidden: new Set(), pending: new Map(), draw() {},
   });
   const notes = [];
@@ -152,7 +152,7 @@ test('command center keys queue, check off, move, drop and reopen work without s
   app.ask = (label, submit, value) => { app.prompt = { label, submit, value }; };
   app.request = (...args) => { throw new Error(`unexpected request ${JSON.stringify(args)}`); };
   app.open = (url) => opened.push(url);
-  const row = (id) => items(buildView(WORK_TAB, { ...base, work: app.data.work }, { showStopped: true })).find((entry) => entry.id === id);
+  const row = (id) => items(buildView(TASKS_TAB, { ...base, work: app.data.work }, { showStopped: true })).find((entry) => entry.id === id);
 
   app.listKey('w');
   assert.equal(app.prompt.label, 'queue a fix, one sentence');
@@ -199,7 +199,7 @@ test('command center keys queue, check off, move, drop and reopen work without s
   app.state.tab = 0;
   app.listKey('b');
   assert.equal(app.prompt.label, 'Message the coordinator');
-  app.state.tab = WORK_TAB;
+  app.state.tab = TASKS_TAB;
   app.listKey('b');
   app.prompt.submit('Next playground bump');
   assert.equal(readWork().entries.at(-1).kind, 'batch');

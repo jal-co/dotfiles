@@ -107,20 +107,19 @@ Use `rex_task_history` to find archived logs by task name, branch, checkout or P
 | Tab | Shows |
 | --- | --- |
 | Inbox | What needs you, in order: the coordinator's unanswered question or open confirmation dialog, agents asking a question, merged PRs to approve for cleanup, failed or crashed agents, finished work ready for review, open batches ready to land, and work the heartbeat flagged for you to check. It opens first when it has anything |
-| Issues | Linear issues assigned to you, in progress and todo, sorted by priority |
-| Backlog | Assigned backlog and triage issues, grouped by Linear project |
-| Sessions | The coordinator's tasks from `~/.rex/tasks`, grouped by repository, with agent and PR state. Stashed tasks sit in their own Stashed section at the end, newest first, followed by Partly cleaned up |
-| Today | Brief: in progress, up next and done since yesterday, including merged PRs. `←` `→` switches to a flat list |
-| Work | The [work queue](#work-queue): batches ready to land, batches still waiting with their fixes and steps underneath, and fixes on their own. `x` shows done and dropped work |
-| Archive | Every cleaned-up task, newest first, titled by its Linear issue or the goal in its brief. `enter` reopens its conversation as a new Pi session (`pi --fork`) in a tab of the repository's session; the archive itself is never changed. `v` opens the transcript in the browser via Pi's HTML export, `/` filters |
+| Today | Brief: in progress, up next and done since yesterday, including merged PRs. `←` `→` switches to a flat list. It opens first when the Inbox is empty |
+| Issues | Linear issues assigned to you, in progress and todo, sorted by priority. One line counts the backlog and triage issues; `x` lists them |
+| Tasks | The [work queue](#work-queue) first: batches ready to land, batches still waiting with their fixes and steps underneath, and queued fixes. Then the coordinator's tasks from `~/.rex/tasks`, grouped by repository, with agent and PR state, then Stashed (newest first, with when each was stashed and what it kept) and Partly cleaned up. One line counts stopped tasks, archived tasks and done or dropped fixes; `x` shows them all. Archived tasks are titled by their Linear issue or the goal in their brief: `enter` reopens the conversation as a new Pi session (`pi --fork`) in a tab of the repository's session without changing the archive, `v` opens the transcript in the browser via Pi's HTML export, and `f` filters them |
 | Search | Linear search results, after `/` |
+
+`M` opens Machine in place of the tabs: CPU and memory with the last hour's history, stale or unsure processes with `d` to stop them, and the processes using the most memory and CPU. `M` or `esc` goes back.
 
 The bottom bar lists only the keys that apply to the selected row, with what each will do (for example `enter open PR` or `d stop`), followed by the global keys. `?` lists every key.
 
 | Key | Action |
 | --- | --- |
 | `↑` `↓` or `j` `k` | Move |
-| `tab`, `shift+tab`, `1` to `7` | Switch tabs |
+| `tab`, `shift+tab`, `1` to `4` | Switch tabs |
 | `enter` | Focus a running task's Rex tab, open its PR, or launch an agent for an issue |
 | `n` | New task from a one-line goal, with or without a Linear issue |
 | `w` | Queue a fix from one sentence. Starts nothing |
@@ -137,14 +136,15 @@ The bottom bar lists only the keys that apply to the selected row, with what eac
 | `a` | On a merged PR in the Inbox, clean up every merged task waiting on cleanup, with progress and a summary of any that need attention |
 | `h` | Hide the selected row everywhere. In the Hidden menu, unhide it |
 | `H` | Open or close the Hidden menu |
+| `M` | Open or close Machine |
 | `r` | Reload Linear and the task registry |
-| `x` | Show or hide stopped tasks |
+| `x` | On Issues, show or hide the backlog. On Tasks, show or hide stopped tasks, archived tasks and done or dropped fixes |
 | `?` | Show every key. Any key closes it |
-| `q` or `ctrl+c` | Quit. `esc` only cancels prompts and confirmations, or leaves the Hidden menu |
+| `q` or `ctrl+c` | Quit. `esc` only cancels prompts and confirmations, or leaves Hidden or Machine |
 
 A working agent's row and the header show Pi's own spinner (`⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏`, every 80 ms); the animation runs only while something is working and redraws without recomputing the views. Agent state comes from Rex's live program status, the same `rex-task` indicator the sidebar shows, read every 3 seconds for every task that is not stopped. The task registry is the fallback when a tab is gone. Once a Linear issue is done or canceled, its row says so whatever its PR shows; `merged` and `in review` appear only while the issue is still open. The detail line shows both the Linear state and the PR state.
 
-The tab bar shows a count on each tab and highlights the active one. When a Linear-linked agent is running, the command center names its Rex tab once after the issue, such as `PLTFRM-3240 Settings page shows "Change…`; a name you or the agent set afterwards is kept. Named tabs are recorded in `~/.rex/command-center.json`.
+The tab bar highlights the active tab and shows the Inbox count. When a Linear-linked agent is running, the command center names its Rex tab once after the issue, such as `PLTFRM-3240 Settings page shows "Change…`; a name you or the agent set afterwards is kept. Named tabs are recorded in `~/.rex/command-center.json`.
 
 The coordinator's questions come to the Inbox too. When its last finished turn ends on a question you have not answered, "Coordinator asks" shows it: `enter` writes an answer in a multi-line editor and `y` replies "Yes."; either arrives as if you typed it in the coordinator. A confirmation dialog waiting in the coordinator shows there as well, and `enter` opens its tab. Merged PRs appear under "Approve cleanup": `enter` approves the cleanup and `K` keeps the task without further cleanup prompts. The coordinator no longer asks about cleanup in chat; it says in one line that a PR merged and leaves the approval to the Inbox.
 
@@ -193,7 +193,7 @@ While the coordinator runs, a heartbeat checks the queue every 10 minutes, and a
 
 The coordinator gets one message per check, and only when something changed, so it tells you in a line or two. There is no daily nudge. Ready batches and flagged work wait in the Inbox. The repeated state is not announced again, and connectivity failures stay quiet. A heartbeat change never starts, publishes or cleans up anything. Package, repository and downstream names that are not plain package names, repository names or absolute paths are skipped before any command runs.
 
-Queuing records intent only. It never launches an agent, creates or changes a Linear issue, commits, pushes, opens a PR or cleans up, and those still need your usual approval. In the Work tab, `enter` drafts a message to the coordinator (`Start w4: …`, `Land w3: …`) that you edit and send yourself. `space` checks off a fix, batch or step, `m` moves a fix into or out of a batch, `K` dismisses a heartbeat flag, `b` starts a batch, `d` drops an entry and `u` reopens it. Releases, packages and dependencies are set through the coordinator.
+Queuing records intent only. It never launches an agent, creates or changes a Linear issue, commits, pushes, opens a PR or cleans up, and those still need your usual approval. On a queued fix or batch in Tasks, `enter` drafts a message to the coordinator (`Start w4: …`, `Land w3: …`) that you edit and send yourself. `space` checks off a fix, batch or step, `m` moves a fix into or out of a batch, `K` dismisses a heartbeat flag, `b` starts a batch, `d` drops an entry and `u` reopens it. Releases, packages and dependencies are set through the coordinator.
 
 ### Force cleanup
 
@@ -206,13 +206,13 @@ Queuing records intent only. It never launches an agent, creates or changes a Li
 5. A checkout that still exists goes through the normal removal: ownership, containment, leases, process holders, Git state and the log archive all still apply. Uncommitted or untracked work keeps it unless you press `p`, which commits it first. Ignored files are deleted with the checkout, as with `D`.
 6. A checkout missing from disk has its logs archived first, then its registry entry is marked removed and its own Git worktree metadata is deleted. A failed archive, a live coordinator lease or a locked worktree keeps the entry. The branch and its commits stay.
 
-The result is green when everything was cleaned up, yellow when something was kept, and red when the request was refused. A partial result lists every kept item and why. The task leaves the Inbox, moves to Partly cleaned up in Sessions with what was kept, and a merged PR's cleanup state becomes `residual` instead of `pending`, so it leaves Approve cleanup. `D` and `F` stay available there; removing the checkout later by either clears the residue and sets the PR to `removed`. Running `F` again is safe: it rechecks and reports what is left. It never runs `kill` on an unverified PID, never closes a tab with something running in it, never force-removes a Git worktree and never discards uncommitted work.
+The result is green when everything was cleaned up, yellow when something was kept, and red when the request was refused. A partial result lists every kept item and why. The task leaves the Inbox, moves to Partly cleaned up in Tasks with what was kept, and a merged PR's cleanup state becomes `residual` instead of `pending`, so it leaves Approve cleanup. `D` and `F` stay available there; removing the checkout later by either clears the residue and sets the PR to `removed`. Running `F` again is safe: it rechecks and reports what is left. It never runs `kill` on an unverified PID, never closes a tab with something running in it, never force-removes a Git worktree and never discards uncommitted work.
 
 Removing a checkout moves it into `~/.rex/trash` (an instant rename on the same disk), deletes only that checkout's Git registration under the repository's `.git/worktrees`, and deletes the moved folder in the background, so the coordinator never waits on deleting `node_modules`. It still refuses uncommitted or untracked changes and locked worktrees. Tracked files that are only deleted, as left by an interrupted removal, do not count as uncommitted work. The branch and its commits stay.
 
 `worktree_list` shares one Git worktree listing per repository and one process snapshot for the whole inventory, and skips counting ignored files, which can number in the hundreds of thousands per checkout. Removal still inspects freshly and counts ignored files. With 65 checkouts the inventory went from about 210 seconds to about 24. At startup, uncertain merge notifications are summarized in one line and skip PRs whose cleanup is already decided.
 
-Retiring an agent that predates process attestation requires evidence that it exited: its Rex tab must be gone, and no process may have its working directory inside the task's checkout. `lsof` reports working directories whatever a process calls itself; Pi renames its process to `pi`, which hides its environment from `ps`, so environment variables are not used as evidence. Leftover processes in the checkout, such as a dev server the agent started, block retirement until they stop. The Sessions tab breaks agent slots down into working, idle, not running and hidden, and the header shows dead agents holding slots.
+Retiring an agent that predates process attestation requires evidence that it exited: its Rex tab must be gone, and no process may have its working directory inside the task's checkout. `lsof` reports working directories whatever a process calls itself; Pi renames its process to `pi`, which hides its environment from `ps`, so environment variables are not used as evidence. Leftover processes in the checkout, such as a dev server the agent started, block retirement until they stop. The Tasks tab breaks agent slots down into working, idle, not running and hidden, and the header shows dead agents holding slots.
 
 Linear access uses a personal API key in the `Agents / Dev` vault. `~/.rex/linear.json` holds its reference, never the key:
 
@@ -220,7 +220,7 @@ Linear access uses a personal API key in the `Agents / Dev` vault. `~/.rex/linea
 { "tokenRef": "op://VAULT_ID/ITEM_ID/credential", "repositories": { "PLTFRM": "/Users/justin/dev/platform" } }
 ```
 
-The key is read with `op read` at startup and kept in memory only. Without a reference, or when 1Password or Linear is unavailable, the issue tabs explain why and Sessions still works. Set `REX_COORDINATOR_CWD` to target a coordinator outside `~/rex-coord`.
+The key is read with `op read` at startup and kept in memory only. Without a reference, or when 1Password or Linear is unavailable, the issue tabs explain why and Tasks still works. Set `REX_COORDINATOR_CWD` to target a coordinator outside `~/rex-coord`.
 
 ## One coordinator for both machines
 
