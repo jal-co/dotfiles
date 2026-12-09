@@ -2,7 +2,7 @@ import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { decodeKittyPrintable, Editor, Input, matchesKey, ProcessTerminal, truncateToWidth, TuiAltScreen, visibleWidth } from '@earendil-works/pi-tui';
+import { align, center, Dialog, Input, Listbox, matchesShortcut, paint, runApp, ScrollArea, scrollIntoView, Tabs, Textarea, text, truncate, widthOf, wrap } from 'tui';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { RexSurfaceProvider, callRex, rexBinary, surfaceTarget } from './provider.ts';
@@ -23,32 +23,6 @@ import { busy, call, chooseHost, loadHosts, selfName, statuses, tasksOf } from '
 import { readMachineAsync, stopProcess } from './machine.mjs';
 
 export const SPINNER = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
-const SGR = { bold: '1', dim: '2', red: '31', green: '32', yellow: '33', blue: '34', magenta: '35', cyan: '36' };
-export const columns = visibleWidth;
-
-export function fit(text, width) {
-  if (width <= 0) return '';
-  return truncateToWidth(cleanText(text), width, '…', true).replaceAll('\u001b[0m', '');
-}
-
-const paint = (text, styles = []) => {
-  const codes = styles.filter(Boolean).map((style) => SGR[style]);
-  return codes.length && text ? `\u001b[${codes.join(';')}m${text}\u001b[0m` : text;
-};
-
-const line = (cells, width) => {
-  let used = 0;
-  let out = '';
-  for (const [text, ...styles] of cells) {
-    const room = width - used;
-    if (room <= 0) break;
-    const part = columns(text) > room ? fit(text, room) : text;
-    out += paint(part, styles);
-    used += columns(part);
-  }
-  return out + ' '.repeat(Math.max(0, width - used));
-};
-
 const MARGIN = '  ';
 export const STATUS_FADE = 4_000;
 const GAP = '   ';
@@ -104,27 +78,6 @@ export function meta(item, now) {
   ].filter(Boolean);
 }
 
-function itemLines(item, width, selected, spinner, now) {
-  const inner = width - MARGIN.length;
-  const right = [item.project, item.id].filter(Boolean).join('  ');
-  const rightWidth = Math.min(columns(right), Math.floor(inner * 0.4));
-  const title = fit(item.title, Math.max(8, inner - 6 - rightWidth));
-  const dot = item.agent.dot ?? (item.agent.spin ? spinner ?? '●' : !item.agent.text || item.agent.tone === 'dim' ? '○' : '●');
-  const head = line([[selected ? '▌ ' : '  ', 'bold'], [`${dot} `, item.agent.text ? item.agent.tone : 'dim'], [title, selected ? 'bold' : ''],
-    [' '.repeat(Math.max(2, inner - 4 - columns(title) - rightWidth))], [fit(right, rightWidth), 'dim']], width);
-  return item.compact ? [head] : [head, line([['    '], [meta(item, now).join(GAP), 'dim']], width)];
-}
-
-const KEY_GAP = '   ';
-const keyline = (pairs) => [[MARGIN], ...pairs.flatMap(([key, label], index) => [[key, 'bold'], [` ${label}${index === pairs.length - 1 ? '' : KEY_GAP}`, 'dim']])];
-const keysWidth = (pairs) => columns(MARGIN + pairs.map(([key, label]) => `${key} ${label}`).join(KEY_GAP));
-
-export function fitKeys(pairs, width) {
-  const tail = pairs.filter(([key]) => key === '?' || key === 'q');
-  const head = pairs.filter((pair) => !tail.includes(pair));
-  const kept = head.filter((_pair, index) => keysWidth([...head.slice(0, index + 1), ...tail]) <= width);
-  return keysWidth([...kept, ...tail]) <= width ? [...kept, ...tail] : kept;
-}
 const HELP = [
   ['↑ ↓  j k', 'move'],
   ['tab  1-4', 'switch tabs'],
@@ -301,22 +254,6 @@ function confirmLines(confirm) {
   ];
 }
 
-export function tabCells(state) {
-  const names = [...TABS, ...(state.search ? ['Search'] : [])];
-  return [[MARGIN], ...names.flatMap((name, index) => {
-    const active = index === state.tab && !state.hiddenView && !state.machineView;
-    const count = index === 0 && state.counts?.[0] ? ` ${state.counts[0]}` : '';
-    return [[name, active ? 'bold' : 'dim'], [count, 'yellow'], [index === names.length - 1 ? '' : '    ']];
-  })];
-}
-
-function underline(tabs, state, width) {
-  if (state.hiddenView || state.machineView) return line([], width);
-  const offset = tabs.slice(0, 1 + 3 * state.tab).reduce((sum, [text]) => sum + columns(text), 0);
-  const size = columns(tabs[1 + 3 * state.tab][0]) + columns(tabs[2 + 3 * state.tab][0]);
-  return line([[' '.repeat(offset)], ['▔'.repeat(size), 'bold']], width);
-}
-
 function context(state) {
   if (state.hiddenView) return [['Hidden', 'bold'], [`${GAP}h unhides${GAP}H goes back`, 'dim']];
   if (state.machineView) return [['Machine', 'bold'], [`${GAP}M or esc goes back`, 'dim']];
@@ -328,68 +265,95 @@ function context(state) {
   return undefined;
 }
 
-function rowLines(row, width, selected, state, group) {
-  if (row.kind === 'item') return itemLines(group === row.project ? { ...row, project: '' } : row, width, selected, state.spinner, state.now);
-  if (row.kind === 'section') return [line([[MARGIN], [row.title.toUpperCase(), 'bold', 'dim'], [row.count === undefined ? '' : `  ${row.count}`, 'dim']], width), line([], width)];
-  if (row.kind === 'note') return [line([[MARGIN], [row.text, row.tone]], width)];
-  return [line([], width)];
+const STYLES = { bold: { bold: true }, dim: { dim: true }, red: { fg: 1 }, green: { fg: 2 }, yellow: { fg: 3 }, blue: { fg: 4 }, magenta: { fg: 5 }, cyan: { fg: 6 } };
+const styleOf = (names) => Object.assign({}, ...names.filter(Boolean).map((name) => STYLES[name]));
+const NAVIGATION = ['up', 'down', 'pageup', 'pagedown', 'home', 'end'];
+
+export function fit(value, width) {
+  if (width <= 0) return '';
+  const cut = truncate(cleanText(value), width, '…');
+  return cut + ' '.repeat(Math.max(0, width - widthOf(cut)));
 }
 
-const indent = (rendered, width) => rendered.map((text) => `${MARGIN}${text}${' '.repeat(Math.max(0, width - MARGIN.length - columns(text)))}`);
+const cellsWidth = (cells) => cells.reduce((sum, [value]) => sum + widthOf(value), 0);
 
-export function renderScreen(state, width, height) {
-  const blank = line([], width);
-  const tabs = tabCells(state);
-  const status = [...machineCells(state.machines), [state.working ? `${state.spinner ?? '●'} ` : '', 'yellow'], [state.working ? `${state.working} working${GAP}` : '', 'dim'], [`${state.capacity.used}/${state.capacity.max} agents`, 'dim'], [MARGIN]];
-  const gap = width - [...tabs, ...status].reduce((sum, [text]) => sum + columns(text), 0);
-  const header = [blank, gap >= 1 ? line([...tabs, [' '.repeat(gap)], ...status], width) : line(tabs, width), underline(tabs, state, width), blank];
-  const about = context(state);
-  const top = [...header, ...(about ? [line([[MARGIN], ...about], width), blank] : [])];
-  const keys = [blank, line(keyline(fitKeys(legend(state), width)), width), blank];
-  if (state.help) {
-    const helpWidth = Math.max(...HELP.map(([keys]) => columns(keys)));
-    const room = height - header.length - keys.length - 2;
-    const split = HELP.length > room ? Math.ceil(HELP.length / 2) : HELP.length;
-    const half = split < HELP.length ? Math.floor((width - 4) / 2) : width - 2;
-    const cell = ([keys, text] = ['', '']) => [[fit(keys, helpWidth + 2), 'bold'], [fit(text, Math.max(0, half - helpWidth - 2)), 'dim']];
-    const space = height - header.length - keys.length;
-    const help = [line([[MARGIN], ['KEYS', 'bold', 'dim']], width), blank, ...HELP.slice(0, split).map((pair, index) => line([[MARGIN], ...cell(pair), ...(split < HELP.length ? [[MARGIN], ...cell(HELP[split + index])] : [])], width))].slice(0, space);
-    return [...header, ...help, ...Array.from({ length: space - help.length }, () => blank), ...keys];
+// Draws [text, ...styleNames] cells on one row; a highlighted row draws every cell in its style, keeping only bold.
+function drawCells(frame, x, y, cells, width, over) {
+  let used = 0;
+  for (const [value, ...styles] of cells) {
+    const room = width - used;
+    if (room <= 0) break;
+    const plain = String(value).replace(/\p{Cc}/gu, ' ');
+    const part = widthOf(plain) > room ? fit(plain, room) : plain;
+    if (part) text(frame, x + used, y, part, over ? { ...over, bold: styles.includes('bold') } : styleOf(styles));
+    used += widthOf(part);
   }
-  const message = line(state.status?.text ? [[MARGIN], [state.status.text, state.status.tone]] : [], width);
-  const promptLines = state.prompt ? indent(state.prompt.component.render(width - 2 * MARGIN.length), width) : [];
-  const confirm = state.confirm ? confirmLines(state.confirm).map((cells) => line([[MARGIN], ...cells], width)) : [];
-  const footer = state.prompt?.kind === 'editor' ? [blank, line([[MARGIN], [state.prompt.label, 'blue', 'bold']], width), ...promptLines]
-    : state.prompt ? [blank, ...confirm, ...promptLines]
-    : state.confirm ? [blank, ...confirm, message]
-    : [message];
-  const body = Math.max(1, height - top.length - footer.length - keys.length);
-  let group;
-  const blocks = state.rows.map((row, index) => {
-    if (row.kind === 'section') group = row.title;
-    return rowLines(row, width, index === state.cursor, state, group);
-  });
-  const lines = blocks.flat();
-  const above = blocks.slice(0, Math.max(0, state.cursor)).reduce((sum, block) => sum + block.length, 0);
-  const size = blocks[state.cursor]?.length ?? 0;
-  const start = Math.max(0, Math.min(above - Math.floor((body - size) / 2), lines.length - body));
-  const visible = lines.slice(start, start + body);
-  return [...top, ...visible, ...Array.from({ length: body - visible.length }, () => blank), ...footer, ...keys].slice(0, Math.max(height, 1));
 }
 
-const NAMED_KEYS = [['up', 'up'], ['down', 'down'], ['left', 'left'], ['right', 'right'], ['enter', 'enter'], ['shift+tab', 'shift-tab'], ['tab', 'tab'],
-  ['escape', 'escape'], ['ctrl+c', 'ctrl-c'], ['pageUp', 'page-up'], ['pageDown', 'page-down'], ['backspace', 'backspace']];
+const KEY_GAP = '   ';
+const keysWidth = (pairs) => widthOf(pairs.map(([key, label]) => `${key} ${label}`).join(KEY_GAP));
+const keyCells = (pairs) => pairs.flatMap(([key, label], index) => [[key, 'bold'], [` ${label}${index === pairs.length - 1 ? '' : KEY_GAP}`, 'dim']]);
 
-export function keyName(data) {
-  for (const [id, name] of NAMED_KEYS) if (matchesKey(data, id)) return name;
-  return decodeKittyPrintable(data) ?? data;
+// Every key on as few rows as fit, for dialogs, where no key may be dropped.
+function keyRows(pairs, width) {
+  const rows = [[]];
+  for (const pair of pairs) {
+    if (rows.at(-1).length && keysWidth([...rows.at(-1), pair]) > width) rows.push([]);
+    rows.at(-1).push(pair);
+  }
+  return rows.map(keyCells);
 }
 
-const dim = (text) => `\u001b[2m${text}\u001b[0m`;
-const editorTheme = {
-  borderColor: dim,
-  selectList: { selectedPrefix: (text) => text, selectedText: (text) => text, description: dim, scrollInfo: dim, noMatch: dim },
-};
+function fitKeys(pairs, width) {
+  const tail = pairs.filter(([key]) => key === '?' || key === 'q');
+  const head = pairs.filter((pair) => !tail.includes(pair));
+  const kept = head.filter((_pair, index) => keysWidth([...head.slice(0, index + 1), ...tail]) <= width);
+  return keysWidth([...kept, ...tail]) <= width ? [...kept, ...tail] : kept;
+}
+
+function itemCells(item, width, spinner, now) {
+  const inner = width - MARGIN.length;
+  const right = [item.project, item.id].filter(Boolean).join('  ');
+  const rightWidth = Math.min(widthOf(right), Math.floor(inner * 0.4));
+  const title = fit(item.title, Math.max(8, inner - 6 - rightWidth));
+  const dot = item.agent.dot ?? (item.agent.spin ? spinner ?? '●' : !item.agent.text || item.agent.tone === 'dim' ? '○' : '●');
+  const head = [[MARGIN], [`${dot} `, item.agent.text ? item.agent.tone : 'dim'], [title, 'bold'],
+    [' '.repeat(Math.max(2, inner - 4 - widthOf(title) - rightWidth))], [fit(right, rightWidth), 'dim']];
+  return item.compact ? [head] : [head, [['    '], [meta(item, now).join(GAP), 'dim']]];
+}
+
+function rowCells(row, width, state, group) {
+  if (row.kind === 'item') return itemCells(group === row.project ? { ...row, project: '' } : row, width, state.spinner, state.now);
+  if (row.kind === 'section') return [[[MARGIN], [row.title.toUpperCase(), 'bold', 'dim'], [row.count === undefined ? '' : `  ${row.count}`, 'dim']], []];
+  if (row.kind === 'note') return [[[MARGIN], [row.text, row.tone]]];
+  return [[]];
+}
+
+function helpLines(width) {
+  const keys = Math.max(...HELP.map(([key]) => widthOf(key))) + 2;
+  const cell = ([key, label] = ['', ''], room) => [[fit(key, keys), 'bold'], [fit(label, Math.max(0, room - keys)), 'dim']];
+  if (width < 90) return HELP.map((pair) => cell(pair, width));
+  const half = Math.ceil(HELP.length / 2);
+  const room = Math.floor((width - 2) / 2);
+  return HELP.slice(0, half).map((pair, index) => [...cell(pair, room), ['  '], ...cell(HELP[half + index], room)]);
+}
+
+// Wraps a dialog line that is one styled run; lines made of several runs are cut instead.
+const wrapCells = (cells, width) => (cells.length === 1
+  ? wrap(cleanText(cells[0][0]), width).map((part) => [[part, ...cells[0].slice(1)]])
+  : [cells]);
+
+const NAMED = { up: 'up', down: 'down', left: 'left', right: 'right', enter: 'enter', tab: 'tab', escape: 'escape', pageup: 'page-up', pagedown: 'page-down', backspace: 'backspace' };
+
+const textRows = (value, columns) => value.split('\n').reduce((sum, line) => sum + Math.max(1, wrap(line, Math.max(1, columns)).length), 0);
+
+function keyName(key) {
+  if (matchesShortcut(key, 'ctrl+c')) return 'ctrl-c';
+  if (matchesShortcut(key, 'shift+tab')) return 'shift-tab';
+  if (key.ctrl || key.alt) return undefined;
+  if (key.name === 'char') return key.text;
+  return NAMED[key.name];
+}
 
 export class LinearApp {
   constructor({ origin = process.env.REX_COORDINATOR_CWD ?? join(homedir(), 'rex-coord') } = {}) {
@@ -693,7 +657,11 @@ export class LinearApp {
 
   draw() {
     this.dirty = true;
-    this.tui?.requestRender();
+    this.repaint();
+  }
+
+  repaint() {
+    this.app?.redraw();
   }
 
   status(tone, text) {
@@ -710,25 +678,11 @@ export class LinearApp {
   }
 
   start() {
-    this.terminal = new ProcessTerminal();
-    this.tui = new TuiAltScreen(this.terminal, false);
-    this.root = {
-      capturesViewportInput: true,
-      render: (width) => {
-        if (this.dirty) { this.layout(); this.dirty = false; }
-        return renderScreen(this.state, width, this.terminal.rows);
-      },
-      handleInput: (data) => this.key(keyName(data)),
-      invalidate() {},
-    };
-    this.tui.addChild(this.root);
-    this.tui.setFocus(this.root);
-    this.tui.addInputListener((data) => {
-      if (!this.state.prompt || !(matchesKey(data, 'escape') || matchesKey(data, 'ctrl+c'))) return undefined;
-      this.closePrompt('Cancelled.');
-      return { consume: true };
-    });
-    this.tui.start();
+    this.app = runApp({ view: (frame) => this.drawScreen(frame), keys: (key) => this.keys(key), surfaces: false, onSignal: () => this.unwatch() });
+    this.watch();
+  }
+
+  watch() {
     this.poll = setInterval(() => { this.refreshRegistry(); this.checkRequests(); }, 500);
     this.statusTimer = setInterval(() => { this.refreshWork(); void this.pollStatus(); }, 3_000);
     this.frame = 0;
@@ -736,7 +690,7 @@ export class LinearApp {
       if (!this.state.working) return;
       this.frame = (this.frame + 1) % SPINNER.length;
       this.state.spinner = SPINNER[this.frame];
-      this.tui?.requestRender();
+      this.repaint();
     }, 80);
     void this.pollStatus();
     this.machineTimer = setInterval(() => { void this.pollMachines(); }, 20_000);
@@ -744,7 +698,6 @@ export class LinearApp {
     this.ownMachineTimer = setInterval(() => { if (this.state.machineView || Date.now() - (this.machine?.at ?? 0) > 60_000) void this.pollMachine(); }, 5_000);
     void this.pollMachine();
     this.reload = setInterval(() => { void this.refreshLinear(); }, 5 * 60_000);
-    for (const signal of ['SIGTERM', 'SIGHUP']) process.once(signal, () => { this.stop(); process.exit(0); });
     const missed = orphanResults();
     if (missed.length) this.state.status = { tone: missed.every((result) => result.ok) ? 'green' : 'yellow', text: `While the command center was closed: ${summarizeMissed(missed)}` };
     this.draw();
@@ -752,6 +705,11 @@ export class LinearApp {
   }
 
   stop() {
+    this.unwatch();
+    this.app?.stop();
+  }
+
+  unwatch() {
     clearInterval(this.poll);
     clearInterval(this.statusTimer);
     clearInterval(this.spinTimer);
@@ -759,12 +717,10 @@ export class LinearApp {
     clearInterval(this.ownMachineTimer);
     clearInterval(this.reload);
     clearTimeout(this.fade);
-    this.tui?.stop({ preserveScreen: true });
   }
 
   key(name) {
     try {
-      if (this.state.help) { this.state.help = false; return this.draw(); }
       if (this.state.confirm) return this.confirmKey(name);
       this.listKey(name);
     } catch (error) {
@@ -773,22 +729,260 @@ export class LinearApp {
   }
 
   ask(label, submit, value = '', { multiline = false, verb } = {}) {
-    const component = multiline ? new Editor(this.tui, editorTheme, { paddingX: 1 }) : new Input({ prompt: `${label} › ` });
-    if (multiline) component.setText(value); else component.setValue(value);
-    component.onSubmit = (text) => {
-      this.closePrompt();
-      submit(String(text).trim());
-    };
-    this.state.prompt = { label, kind: multiline ? 'editor' : 'input', component, verb };
+    this.promptCount = (this.promptCount ?? 0) + 1;
+    this.state.prompt = { id: `prompt-${this.promptCount}`, label, kind: multiline ? 'editor' : 'input', value, submit, verb };
     this.state.status = undefined;
-    this.tui?.setFocus(component);
     this.draw();
   }
 
   closePrompt(message) {
     this.state.prompt = undefined;
-    this.tui?.setFocus(this.root);
     if (message) this.status('dim', message); else this.draw();
+  }
+
+  keys(key) {
+    if (key.event === 'release') return true;
+    const name = keyName(key);
+    if (this.state.prompt) {
+      if (name === 'escape' || name === 'ctrl-c') this.closePrompt('Cancelled.');
+      return name !== undefined;
+    }
+    if (name === undefined) return false;
+    // A confirmation must be a key pressed on its own, never one inside a burst of typed-ahead input.
+    if (this.state.confirm && !key.alone && (name === 'enter' || name === 'p')) return true;
+    this.key(name);
+    return true;
+  }
+
+  // Keys reach an open dialog before its parts: a prompt or list inside it takes its own keys.
+  dialogKeys(key, list) {
+    if (this.state.prompt) {
+      if (!['escape', 'ctrl-c'].includes(keyName(key))) return false;
+      this.closePrompt('Cancelled.');
+      return true;
+    }
+    if (list && NAVIGATION.includes(key.name)) return false;
+    return this.keys(key);
+  }
+
+  drawScreen(frame) {
+    if (this.dirty) { this.layout(); this.dirty = false; }
+    const { state } = this;
+    const { columns: width, rows: height } = frame.rect;
+    const dialog = Boolean(state.help || state.confirm);
+    const footerPrompt = state.prompt && !state.confirm ? state.prompt : undefined;
+    let y = this.drawHeader(frame, 1);
+    const about = context(state);
+    if (about) { drawCells(frame, 0, y, [[MARGIN], ...about], width); y += 2; }
+    const keysY = height - 2;
+    let footer = keysY - 2;
+    if (footerPrompt) footer = this.drawPrompt(frame, footerPrompt, { x: 0, y: 0, columns: width, rows: keysY - 1 }, true);
+    else if (state.status?.text) drawCells(frame, 0, footer, [[MARGIN], [state.status.text, state.status.tone]], width);
+    const confirm = this.confirmLayout(frame);
+    const bottom = confirm ? Math.min(footer, confirm.box.y) : footer;
+    this.drawList(frame, { x: 0, y, columns: width, rows: Math.max(1, bottom - y - 1) });
+    if (!dialog) drawCells(frame, 0, keysY, [[MARGIN], ...keyCells(fitKeys(legend(state), width - MARGIN.length))], width);
+    this.drawHelp(frame);
+    this.drawConfirm(frame, confirm);
+  }
+
+  drawHeader(frame, y) {
+    const { state } = this;
+    const names = [...TABS, ...(state.search ? ['Search'] : [])];
+    const items = names.map((label, index) => ({ value: String(index), label }));
+    const value = state.hiddenView || state.machineView ? 'none' : String(state.tab);
+    let x = MARGIN.length;
+    Tabs.Root(frame, { id: 'tabs', label: 'Tabs', items, value, focusable: false }, (root) => Tabs.List(root, { x, y, columns: frame.rect.columns - x, rows: 1 }, (list) => {
+      for (const [index, item] of items.entries()) {
+        const count = index === 0 && state.counts?.[0] ? ` ${state.counts[0]}` : '';
+        const rect = { x, y, columns: widthOf(item.label) + widthOf(count), rows: 1 };
+        Tabs.Item(list, rect, (tab) => {
+          const after = text(frame, rect.x, y, tab.label, tab.style);
+          if (count) text(frame, after, y, count, STYLES.yellow);
+        }, item);
+        x += rect.columns + 4;
+      }
+    }));
+    x -= 4;
+    const status = [...machineCells(state.machines), [state.working ? `${state.spinner ?? '●'} ` : '', 'yellow'], [state.working ? `${state.working} working${GAP}` : '', 'dim'], [`${state.capacity.used}/${state.capacity.max} agents`, 'dim']];
+    const room = frame.rect.columns - x - MARGIN.length - 1;
+    if (cellsWidth(status) <= room) drawCells(frame, frame.rect.columns - MARGIN.length - cellsWidth(status), y, status, cellsWidth(status));
+    return y + 2;
+  }
+
+  drawList(frame, rect) {
+    const { state } = this;
+    const items = state.rows.filter((row) => row.kind === 'item').map((row) => ({ value: row.key, label: cleanText(row.title) }));
+    let group;
+    const blocks = state.rows.map((row) => {
+      if (row.kind === 'section') group = row.title;
+      return rowCells(row, rect.columns, state, group);
+    });
+    const total = blocks.reduce((sum, block) => sum + block.length, 0);
+    const starts = blocks.map((_block, index) => blocks.slice(0, index).reduce((sum, block) => sum + block.length, 0));
+    let offset = Math.min(this.listOffset ?? 0, Math.max(0, total - rect.rows));
+    if (blocks[state.cursor]) {
+      const lead = state.rows[state.cursor - 1]?.kind === 'section' ? blocks[state.cursor - 1].length : 0;
+      offset = scrollIntoView(offset, starts[state.cursor] + blocks[state.cursor].length - 1, rect.rows, total);
+      offset = scrollIntoView(offset, starts[state.cursor] - lead, rect.rows, total);
+    }
+    this.listOffset = offset;
+    // The launch dialog and the key list are not about the selected row, so it stops looking selected behind them.
+    const highlight = state.help || state.confirm?.choices ? undefined : frame.theme.highlight;
+    Listbox.Root(frame, {
+      id: 'rows', label: 'Rows', items, value: '', highlighted: state.rows[state.cursor]?.key ?? '', loop: false, typeahead: false, spaceSelects: false,
+      onHighlight: (key) => {
+        state.cursor = state.rows.findIndex((row) => row.kind === 'item' && row.key === key);
+        this.remember();
+      },
+      onValueChange: () => this.key('enter'),
+    }, (root) => Listbox.Content(root, rect, (content) => {
+      blocks.forEach((lines, index) => {
+        const top = rect.y + starts[index] - offset;
+        if (top + lines.length <= rect.y || top >= rect.y + rect.rows) return;
+        const row = state.rows[index];
+        const draw = (over) => lines.forEach((cells, line) => {
+          if (top + line >= rect.y && top + line < rect.y + rect.rows) drawCells(frame, rect.x, top + line, cells, rect.columns, over);
+        });
+        if (row.kind !== 'item') return draw();
+        Listbox.Item(content, { x: rect.x, y: Math.max(rect.y, top), columns: rect.columns, rows: Math.min(lines.length, rect.y + rect.rows - top) }, (item) => {
+          const current = highlight && item.api.current() === item.value;
+          if (current) paint(frame, item.rect, highlight);
+          draw(current ? highlight : undefined);
+        }, { value: row.key, label: cleanText(row.title) });
+      });
+    }));
+  }
+
+  // Draws a prompt at the bottom of rect (or its top when atBottom is false) and returns the row above it.
+  drawPrompt(frame, prompt, rect, atBottom, limit = Math.max(1, Math.floor(frame.rect.rows * 0.3))) {
+    const props = {
+      id: prompt.id, label: prompt.label, autoFocus: true, value: prompt.value,
+      onValueChange: (value) => { prompt.value = value; },
+      onSubmit: (value) => { this.closePrompt(); prompt.submit(String(value).trim()); },
+    };
+    const inner = Math.max(1, rect.columns - 2 * MARGIN.length);
+    let above = rect.y;
+    if (prompt.kind === 'editor') {
+      Textarea.Root(frame, props, (root) => {
+        const rows = Math.min(Math.max(1, root.api.rows(inner - 2)), limit);
+        const top = atBottom ? rect.y + rect.rows - rows - 3 : rect.y;
+        text(frame, rect.x + MARGIN.length, top, truncate(prompt.label, inner), { fg: 4, bold: true });
+        const rule = '─'.repeat(inner);
+        text(frame, rect.x + MARGIN.length, top + 1, rule, STYLES.dim);
+        Textarea.Field(root, { x: rect.x + MARGIN.length + 1, y: top + 2, columns: inner - 2, rows });
+        prompt.focused ||= frame.focus(prompt.id);
+        text(frame, rect.x + MARGIN.length, top + 2 + rows, rule, STYLES.dim);
+        above = atBottom ? top - 1 : top + rows + 3;
+      });
+      return above;
+    }
+    Input.Root(frame, props, (root) => {
+      const y = atBottom ? rect.y + rect.rows - 1 : rect.y;
+      const x = text(frame, rect.x + MARGIN.length, y, `${prompt.label} › `);
+      Input.Field(root, { x, y, columns: Math.max(1, rect.x + rect.columns - MARGIN.length - x), rows: 1 });
+      prompt.focused ||= frame.focus(prompt.id);
+      above = atBottom ? y - 1 : y + 1;
+    });
+    return above;
+  }
+
+  drawHelp(frame) {
+    const width = Math.min(frame.rect.columns - 4, 140);
+    const lines = helpLines(width - 4);
+    const rows = Math.min(lines.length, frame.rect.rows - 8);
+    const box = center(frame.rect, width, rows + 4);
+    Dialog.Root(frame, { id: 'help', title: 'Keys', open: Boolean(this.state.help), dismissible: false,
+      keys: (key) => {
+        if (NAVIGATION.includes(key.name) || key.text === ' ') return false;
+        if (key.event === 'release') return true;
+        this.state.help = false;
+        this.draw();
+        return true;
+      },
+    }, (root) => Dialog.Content(root, box, (content) => {
+      const inside = { x: content.rect.x + 1, y: content.rect.y, columns: content.rect.columns - 2, rows: content.rect.rows - 2 };
+      ScrollArea.Root(frame, { id: 'help-lines', total: lines.length, scrollbar: lines.length > rows, autoFocus: true }, (area) => ScrollArea.Viewport(area, { ...inside, rows }, (view) => {
+        const start = view.api.offset();
+        for (let row = 0; row < rows && start + row < lines.length; row++) drawCells(frame, inside.x, inside.y + row, lines[start + row], inside.columns - 1);
+      }));
+      drawCells(frame, inside.x, inside.y + rows + 1, keyCells([...(lines.length > rows ? [['↑ ↓', 'scroll']] : []), ['any other key', 'closes']]), inside.columns);
+    }));
+  }
+
+  // Size and place the confirmation before the list, so the list can stop above it and keep its target in view.
+  confirmLayout(frame) {
+    const { confirm, prompt } = this.state;
+    if (!confirm) return undefined;
+    const width = Math.min(frame.rect.columns - 4, 80);
+    const inner = width - 4;
+    const launch = Boolean(confirm.choices);
+    const home = (cells) => cells.map(([value, ...styles]) => [String(value).replaceAll(homedir(), '~'), ...styles]);
+    const [first = [], ...rest] = launch ? [] : confirmLines(confirm).map(home);
+    const title = launch ? `Launch ${confirm.label}${confirm.host ? ` on ${confirm.host}` : ''}` : cleanText(first[0]?.[0] ?? '');
+    // While a prompt is open inside the launch dialog, it is the only thing in it, so it fits small terminals.
+    const body = prompt ? [] : (launch ? this.launchLines(confirm) : [...(first.length > 1 ? [first.slice(1).map(([value, ...styles]) => [value.trim(), ...styles])] : []), ...rest])
+      .flatMap((cells) => wrapCells(cells, inner));
+    const listRows = launch && !prompt ? Math.min(confirm.choices.length, 6) : 0;
+    const keys = keyRows(legend(this.state).map((pair) => (launch && pair[0] === 'tab' ? ['↑ ↓  tab', 'pick a repository'] : pair)), inner);
+    const content = (listRows ? listRows + 1 : 0) + body.length + keys.length + 1;
+    // Padding goes first when the terminal is short, so no line of the confirmation is lost.
+    const pad = content + 4 <= frame.rect.rows - 2 ? 1 : 0;
+    const fixed = content + 2 + 2 * pad;
+    const editorRows = prompt?.kind === 'editor' ? Math.max(1, Math.min(textRows(prompt.value, inner - 2), 8, frame.rect.rows - 2 - fixed - 3)) : 0;
+    const promptRows = prompt ? (editorRows ? editorRows + 3 : 1) : 0;
+    const height = Math.min(frame.rect.rows - 2, fixed + promptRows);
+    const box = align(frame.rect, { width, height: height + 1, horizontal: 'center', vertical: 'end' });
+    return { launch, inner, title, body, listRows, promptRows, editorRows, keys, pad, box: { ...box, rows: height } };
+  }
+
+  drawConfirm(frame, layout) {
+    const { confirm } = this.state;
+    const { launch, inner, title, body, listRows, promptRows, editorRows, keys, pad, box } = layout ?? { box: { x: 0, y: 0, columns: 1, rows: 1 }, body: [], keys: [] };
+    Dialog.Root(frame, { id: `confirm-${confirm?.kind ?? 'none'}`, title: title ?? '', open: Boolean(confirm), dismissible: false,
+      keys: (key) => this.dialogKeys(key, launch) }, (root) => Dialog.Content(root, box, (content) => {
+      const x = content.rect.x + 1;
+      let y = content.rect.y + pad;
+      if (listRows) y = this.drawChoices(frame, { x, y, columns: inner, rows: listRows }) + 1;
+      for (const cells of body) drawCells(frame, x, y++, cells, inner);
+      if (this.state.prompt) y = this.drawPrompt(frame, this.state.prompt, { x: x - MARGIN.length, y, columns: inner + 2 * MARGIN.length, rows: promptRows }, false, editorRows);
+      keys.forEach((cells, row) => drawCells(frame, x, content.rect.y + content.rect.rows - pad - keys.length + row, cells, inner));
+    }));
+  }
+
+  launchLines(confirm) {
+    const choice = confirm.choices[confirm.index];
+    return [
+      ...(confirm.hosts?.length > 1 ? [[[`machine: ${confirm.host}${confirm.hostReason ? ` (${confirm.hostReason})` : ''}${GAP}m switches`, 'dim']]] : []),
+      [[confirm.direct ? `${choice.name}: directly in the checkout, no worktree` : `${confirm.branch} from ${confirm.base ?? '…'}`, 'dim']],
+      [[`brief: ${confirm.brief.split('\n')[0]}`, 'dim']],
+    ];
+  }
+
+  drawChoices(frame, rect) {
+    const confirm = this.state.confirm;
+    const items = confirm.choices.map((choice) => ({ value: choice.path, label: choice.name }));
+    const name = Math.min(24, Math.max(...items.map((item) => widthOf(item.label))) + 2);
+    Listbox.Root(frame, {
+      id: `choices-${confirm.label}`, label: 'Repository', items, value: '', highlighted: confirm.choices[confirm.index].path, loop: false, typeahead: false, spaceSelects: false, autoFocus: true,
+      onHighlight: (path) => {
+        confirm.index = confirm.choices.findIndex((choice) => choice.path === path);
+        void this.prepare();
+      },
+    }, (root) => Listbox.Content(root, rect, (content) => {
+      const start = Math.max(0, Math.min(confirm.index - rect.rows + 1, confirm.choices.length - rect.rows));
+      confirm.choices.slice(start, start + rect.rows).forEach((choice, row) => {
+        const at = { ...rect, y: rect.y + row, rows: 1 };
+        Listbox.Item(content, at, (item) => {
+          const current = item.api.current() === item.value;
+          if (current) paint(frame, at, frame.theme.highlight);
+          const index = start + row;
+          const pick = index !== confirm.index || (index === 0 && confirm.sure) ? '' : index === 0 ? 'best guess' : 'your pick';
+          drawCells(frame, at.x, at.y, [[` ${fit(choice.name, name - 1)}`, 'bold'], [`${choice.reasons.join('; ')}${pick ? '   ' : ''}`, 'dim'], [pick, 'yellow']], at.columns, current ? frame.theme.highlight : undefined);
+        }, items[start + row]);
+      });
+    }));
+    return rect.y + rect.rows;
   }
 
   confirmKey(name) {

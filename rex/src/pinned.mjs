@@ -101,7 +101,7 @@ for (const window of JSON.parse(callRex(['session', 'inspect', session.session_i
   console.log(`Renamed the ${JSON.stringify(oldCenterLabel)} tab to ${JSON.stringify(centerLabel)}.`);
 }
 const view = JSON.parse(callRex(['session', 'inspect', session.session_id, '--json']));
-const installed = existsSync(join(root, 'node_modules/@earendil-works/pi-tui'));
+const installed = existsSync(join(root, 'node_modules/tui'));
 const coordinatorWindow = existing && !existing.stopped && (view.windows ?? []).find((window) => /^Window [0-9a-f]{8}$/.test(window.label ?? '')
   && window.layers.some((layer) => layer.blocks.some((block) => terminals(session.session_id).some((info) => info.block_id === block.block_id
     && [info.foreground, ...(info.ancestors ?? [])].some((process) => process?.argv0 === 'pi' && process.cwd === cwd)))));

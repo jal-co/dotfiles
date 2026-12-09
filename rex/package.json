@@ -37,5 +37,8 @@
   ],
   "engines": {
     "node": ">=24.2"
+  },
+  "dependencies": {
+    "tui": "0.4.1"
   }
 }

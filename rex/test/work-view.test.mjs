@@ -5,7 +5,8 @@ import { join } from 'node:path';
 import { stripVTControlCharacters as plain } from 'node:util';
 import { test } from 'node:test';
 import { TABS, TASKS_TAB, buildView, inbox, withoutHidden } from '../src/linear.mjs';
-import { LinearApp, actionsFor, legend, renderScreen } from '../src/linear-tui.mjs';
+import { LinearApp, actionsFor, legend } from '../src/linear-tui.mjs';
+import { renderScreen } from './screen.mjs';
 import { addWork, changeWork, readWork, recordRelease, updateWork } from '../src/work.ts';
 
 const items = (rows) => rows.filter((row) => row.kind === 'item');
@@ -118,7 +119,7 @@ test('rows show what blocks a batch and keep step rows to one line', (context) =
   const state = { tab: TASKS_TAB, rows, cursor: 1, working: 0, capacity: { used: 0, max: 8 }, counts: [], now: Date.now(), records: [] };
   const screen = renderScreen(state, 160, 40).map(plain);
   const batch = screen.findIndex((text) => text.includes('Update Platform playground'));
-  assert.match(screen[batch], /▌ ● Update Platform playground +platform {2}w3 {2}$/);
+  assert.match(screen[batch], /^ {2}● Update Platform playground +platform {2}w3 {2}$/);
   assert.match(screen[batch + 1], /waiting {3}w1 has not landed upstream \(open\) \(\+2 more\) {3}0\/4 steps {3}just now/);
   assert.match(screen[batch + 3], /open {3}PR #101 {3}just now/);
   const step = screen.findIndex((text) => text.includes('Bump @mastra/playground-ui'));

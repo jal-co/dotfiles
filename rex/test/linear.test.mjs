@@ -9,9 +9,10 @@ import {
   createProject, defaultBase, directCheckout, readLinearConfig, readToken, saveRepository, slugFor, taskBrief,
 } from '../src/linear.mjs';
 import { confident, githubRepository, knownRepositories, rankRepositories, terms, workspaceRepositories } from '../src/repositories.mjs';
-import { Input } from '@earendil-works/pi-tui';
+import { widthOf as columns } from 'tui';
+import { renderScreen } from './screen.mjs';
 import { addWork, changeWork, emptyWork } from '../src/work.ts';
-import { LinearApp, STATUS_FADE, SPINNER, actionsFor, legend, ago, archiveGoal, meta, batchSummary, slotSummary, slotsOf, summarizeMissed, columns, explain, fit, keyName, readPreferences, readProgramStatus, registryStamp, renderScreen, tabLabel, tabsToName, writePreferences } from '../src/linear-tui.mjs';
+import { LinearApp, STATUS_FADE, SPINNER, actionsFor, legend, ago, archiveGoal, meta, batchSummary, slotSummary, slotsOf, summarizeMissed, explain, fit, readPreferences, readProgramStatus, registryStamp, tabLabel, tabsToName, writePreferences } from '../src/linear-tui.mjs';
 
 const issue = (identifier, type, extra = {}) => ({
   identifier, title: `Title ${identifier}`, url: `https://linear.app/x/issue/${identifier}`, branchName: `jal/${identifier.toLowerCase()}-fix`,
@@ -201,64 +202,51 @@ test('the screen fills the terminal exactly, measures wide characters and strips
   assert.equal(columns(fit('x\u001b]52;payload\u0007yz', 8)), 8);
   const rows = [
     { kind: 'section', title: 'In progress', count: 1 },
-    { kind: 'item', key: 'i:A-1', id: 'A-1', title: `Title 🙂 ${'y'.repeat(200)}`, project: 'Billing', agent: { text: '● working', tone: 'yellow' } },
+    { kind: 'item', key: 'i:A-1', id: 'A-1', title: `Title 🙂 \u001b[31m${'y'.repeat(200)}`, project: 'Billing', agent: { text: '● working', tone: 'yellow' } },
   ];
   const state = { tab: TODAY_TAB, mode: 'brief', inboxCount: 3, rows, cursor: 1, working: 1, capacity: { used: 8, max: 8 }, doneCount: 2, now: Date.now() };
   for (const width of [40, 80, 140]) {
-    const screen = renderScreen(state, width, 24).map(plain);
+    const screen = renderScreen(state, width, 24);
     assert.equal(screen.length, 24);
     assert.ok(screen.every((line) => columns(line) === width && !/[\u0000-\u001f\u007f]/.test(line)), String(width));
   }
-  const screen = renderScreen(state, 120, 24).map(plain);
+  const screen = renderScreen(state, 120, 24);
   assert.match(screen[1], /^ {2}Inbox {4}Today {4}Issues {4}Tasks +● 1 working {3}8\/8 agents {2}$/);
-  assert.match(screen[2], /^ {11}▔{5} +$/);
-  assert.match(plain(renderScreen({ ...state, counts: [3], tab: ISSUES_TAB }, 140, 24)[1]), /^ {2}Inbox 3 {4}Today {4}Issues {4}Tasks +● 1 working/);
-  assert.match(plain(renderScreen({ ...state, counts: [3], tab: ISSUES_TAB }, 140, 24)[2]), /^ {22}▔{6} +$/);
-  assert.match(plain(renderScreen({ ...state, working: 0, counts: [0] }, 140, 24)[1]), /^ {2}Inbox {4}Today.* {2,}8\/8 agents {2}$/);
-  assert.match(renderScreen({ ...state, counts: [3], tab: ISSUES_TAB }, 140, 24)[1], /\u001b\[1mIssues\u001b\[0m {4}\u001b\[2mTasks/);
-  assert.match(renderScreen({ ...state, counts: [3], tab: ISSUES_TAB }, 140, 24)[1], /\u001b\[2mInbox\u001b\[0m\u001b\[33m 3/);
-  assert.match(plain(renderScreen({ ...state, tab: SEARCH_TAB, search: { query: 'x' } }, 160, 24)[1]), /Tasks {4}Search /);
-  assert.match(screen[4], /^ {2}Brief {3}List/);
-  assert.match(screen[6], /^ {2}IN PROGRESS {2}1/);
-  assert.match(screen[8], /^▌ ● Title 🙂 y+… {2}Billing {2}A-1 {2}$/);
-  assert.match(screen[9], /^ {4}working +$/);
+  assert.match(renderScreen({ ...state, counts: [3], tab: ISSUES_TAB }, 140, 24)[1], /^ {2}Inbox 3 {4}Today {4}Issues {4}Tasks +● 1 working/);
+  assert.match(renderScreen({ ...state, working: 0, counts: [0] }, 140, 24)[1], /^ {2}Inbox {4}Today.* {2,}8\/8 agents {2}$/);
+  assert.match(renderScreen({ ...state, tab: SEARCH_TAB, search: { query: 'x' } }, 160, 24)[1], /Tasks {4}Search /);
+  assert.match(screen[3], /^ {2}Brief {3}List/);
+  assert.match(screen[5], /^ {2}IN PROGRESS {2}1/);
+  assert.match(screen[7], /^ {2}● Title 🙂  \[31my+… {2}Billing {2}A-1 {2}$/);
+  assert.match(screen[8], /^ {4}working +$/);
   assert.ok(!screen.some((row) => row.includes('·')));
   assert.match(screen.at(-4), /^ +$/);
   assert.match(screen.at(-2), /^ {2}h hide {3}n new {3}w queue fix {3}\/ search {3}c coordinator {3}H hidden {3}M machine {3}r refresh {3}\? keys {3}q quit +$/);
-  assert.match(renderScreen(state, 40, 24).map(plain).at(-2), /^ {2}h hide {3}n new {3}\? keys {3}q quit +$/);
-  assert.match(renderScreen(state, 20, 24).map(plain).at(-2), /^ {2}\? keys {3}q quit +$/);
-  const help = renderScreen({ ...state, help: true }, 100, 24).map(plain);
+  assert.match(renderScreen(state, 40, 24).at(-2), /^ {2}h hide {3}n new {3}\? keys {3}q quit +$/);
+  assert.match(renderScreen(state, 20, 24).at(-2), /^ {2}\? keys {3}q quit +$/);
+  const help = renderScreen({ ...state, help: true }, 100, 24);
   assert.equal(help.length, 24);
-  assert.ok(help.some((row) => /q  ctrl\+c +quit/.test(row)));
-  assert.ok(help.some((row) => /esc +cancel; never quits/.test(row)));
-  assert.ok(renderScreen({ ...state, help: true }, 100, 40).map(plain).some((row) => /^ {2}q  ctrl\+c +quit/.test(row)));
-  assert.ok(help.some((row) => /esc +cancel; never quits/.test(row)));
-  assert.match(help.at(-2), /^ {2}any key close this list/);
-  assert.match(renderScreen({ ...state, prompt: { kind: 'input', label: 'search', component: { render: () => ['search › x'] } } }, 100, 24).map(plain).at(-2), /^ {2}enter submit {3}esc cancel/);
-  const retire = renderScreen({ ...state, confirm: { kind: 'retire', task: task('ui-fix', 'unknown', { reason: 'Agent exited' }) } }, 100, 24).map(plain);
-  assert.match(retire.at(-7), /^ {2}Retire ui-fix\?/);
-  assert.match(retire.at(-5), /Logs, branch and checkout are kept/);
-  assert.match(retire.at(-2), /^ {2}enter confirm {3}esc cancel/);
+  assert.ok(help.some((row) => /╭ Keys ─/.test(row)));
+  assert.ok(help.some((row) => /│ any other key closes/.test(row)));
+  assert.ok(renderScreen({ ...state, help: true }, 80, 24).some((row) => /│ ↑ ↓ scroll {3}any other key closes/.test(row)));
+  const tall = renderScreen({ ...state, help: true }, 100, 40);
+  assert.ok(tall.some((row) => /q  ctrl\+c +quit/.test(row)) && tall.some((row) => /esc +cancel; never quits/.test(row)));
+  assert.match(renderScreen({ ...state, prompt: { kind: 'input', label: 'search', value: 'x' } }, 100, 24).at(-2), /^ {2}enter submit {3}esc cancel/);
+  const retire = renderScreen({ ...state, confirm: { kind: 'retire', task: task('ui-fix', 'unknown', { reason: 'Agent exited' }) } }, 100, 24);
+  assert.ok(retire.some((row) => /╭ Retire ui-fix\? ─/.test(row)));
+  assert.ok(retire.some((row) => /Logs, branch and checkout are kept/.test(row)));
+  assert.ok(retire.some((row) => /│ enter confirm {3}esc cancel/.test(row)));
 });
 
-test('terminal input maps to key names, including Kitty-encoded letters', () => {
-  assert.deepEqual(['\u001b[A', '\r', '\u001b[Z', '\u001b', '\u0003', 'j', 'D', '\u001b[5~'].map(keyName), ['up', 'enter', 'shift-tab', 'escape', 'ctrl-c', 'j', 'D', 'page-up']);
-  assert.equal(keyName('\u001b[100u'), 'd');
-});
-
-test('a prompt shows the live pi-tui input in the detail area and the key bar names its action', () => {
-  const input = new Input({ prompt: 'search › ' });
-  input.setValue('storage');
-  input.focused = true;
-  const state = { tab: 0, rows: [], cursor: -1, working: 0, capacity: { used: 1, max: 8 }, doneCount: 0, now: Date.now(), prompt: { kind: 'input', label: 'search', component: input, verb: 'search' } };
+test('a prompt shows its input above the key bar and the key bar names its action', () => {
+  const state = { tab: 0, rows: [], cursor: -1, working: 0, capacity: { used: 1, max: 8 }, doneCount: 0, now: Date.now(), prompt: { kind: 'input', label: 'search', value: 'storage', verb: 'search' } };
   const screen = renderScreen(state, 100, 24);
   assert.equal(screen.length, 24);
-  assert.match(plain(screen.at(-4)), /^ {2}search › storage/);
-  assert.match(plain(screen.at(-2)), /^ {2}enter search {3}esc cancel/);
-  const editor = { render: () => ['╭──╮', '│hi│', '╰──╯'] };
-  const composing = renderScreen({ ...state, prompt: { kind: 'editor', label: 'Message pltfrm-2879', component: editor } }, 100, 24).map(plain);
+  assert.match(screen.at(-4), /^ {2}search › storage/);
+  assert.match(screen.at(-2), /^ {2}enter search {3}esc cancel/);
+  const composing = renderScreen({ ...state, prompt: { kind: 'editor', label: 'Message pltfrm-2879', value: 'hi\nthere' } }, 100, 24);
   assert.equal(composing.length, 24);
-  assert.deepEqual(composing.slice(-7, -3).map((row) => row.trim()), ['Message pltfrm-2879', '╭──╮', '│hi│', '╰──╯']);
+  assert.deepEqual(composing.slice(-8, -3).map((row) => row.trim()), ['Message pltfrm-2879', '─'.repeat(96), 'hi', 'there', '─'.repeat(96)]);
   assert.match(composing.at(-2), /^ {2}enter send {3}shift\+enter new line {3}esc cancel/);
 });
 
@@ -427,13 +415,13 @@ test('cleanup confirmation says what happens and the key bar offers preserving u
   assert.equal(checkoutOf(item), item.task.worktree);
   assert.equal(checkoutOf({ pr: { checkout: '/w/x' } }), '/w/x');
   const state = { tab: 0, rows: [item], cursor: 0, working: 0, capacity: { used: 1, max: 8 }, doneCount: 0, now: Date.now() };
-  const one = renderScreen({ ...state, confirm: { kind: 'cleanup', items: [item] } }, 160, 24).map(plain);
-  assert.match(one.at(-7), /^ {2}Clean up ds-inputs\?/);
-  assert.ok(one.at(-6).includes(item.task.worktree));
-  assert.match(one.at(-2), /^ {2}enter clean up {3}p keep uncommitted work as a commit {3}esc cancel/);
-  assert.match(renderScreen({ ...state, confirm: { kind: 'cleanup', items: [item, item] } }, 160, 24).map(plain).at(-7), /^ {2}Clean up 2 merged tasks\?/);
-  const hidden = renderScreen({ ...state, hiddenView: true, rows: [] }, 160, 24).map(plain);
-  assert.match(hidden[4], /^ {2}Hidden {3}h unhides {3}H goes back/);
+  const one = renderScreen({ ...state, confirm: { kind: 'cleanup', items: [item] } }, 160, 24).join('\n');
+  assert.match(one, /╭ Clean up ds-inputs\? ─/);
+  assert.ok(one.replace(/[│ ]*\n[│ ]*/g, '').includes(item.task.worktree.replace(homedir(), '~').replaceAll(' ', '')));
+  assert.match(one, /│ enter clean up {3}p keep uncommitted work as a commit {3}esc cancel/);
+  assert.match(renderScreen({ ...state, confirm: { kind: 'cleanup', items: [item, item] } }, 160, 24).join('\n'), /╭ Clean up 2 merged tasks\? ─/);
+  const hidden = renderScreen({ ...state, hiddenView: true, rows: [] }, 160, 24);
+  assert.match(hidden[3], /^ {2}Hidden {3}h unhides {3}H goes back/);
   assert.match(hidden.at(-2), /^ {2}H back {3}\? keys/);
   assert.match(renderScreen({ ...state, hiddenView: true }, 160, 24).map(plain).at(-2), /^ {2}h unhide {3}H back/);
 });
@@ -604,9 +592,9 @@ test('agent slots break down into working, idle, not running and hidden', () => 
   const slots = slotsOf(tasks, new Set(['t:c-id']));
   assert.deepEqual(slots, { working: 1, idle: 1, dead: 2, hidden: 1 });
   assert.equal(slotSummary(slots), '1 working   1 idle   2 not running, d retires   1 hidden, H shows');
-  const screen = renderScreen({ tab: TASKS_TAB, rows: [], cursor: -1, working: 1, capacity: { used: 4, max: 8 }, slots, doneCount: 0, now: Date.now() }, 160, 24).map(plain);
+  const screen = renderScreen({ tab: TASKS_TAB, rows: [], cursor: -1, working: 1, capacity: { used: 4, max: 8 }, slots, doneCount: 0, now: Date.now() }, 160, 24);
   assert.match(screen[1], /● 1 working {3}4\/8 agents {2}$/);
-  assert.match(screen[4], /^ {2}agent slots 4\/8 {3}1 working {3}1 idle {3}2 not running, d retires {3}1 hidden, H shows/);
+  assert.match(screen[3], /^ {2}agent slots 4\/8 {3}1 working {3}1 idle {3}2 not running, d retires {3}1 hidden, H shows/);
 });
 
 test('the coordinator\'s unanswered question is found at the end of its last finished turn', () => {
@@ -639,10 +627,10 @@ test('working agents show Pi\'s spinner in their row and the header; other state
   const state = { tab: TASKS_TAB, rows: [working, done], cursor: 0, working: 1, capacity: { used: 2, max: 8 }, doneCount: 0, now: Date.now(), spinner: SPINNER[3] };
   const screen = renderScreen(state, 140, 24).map(plain);
   assert.match(screen[1], /⠸ 1 working/);
-  assert.match(screen[6], /^▌ ⠸ A +p {2}a {2}$/);
-  assert.match(screen[7], /^ {4}working +$/);
-  assert.match(screen[8], /^ {2}● B +p {2}b {2}$/);
-  assert.match(screen[9], /^ {4}done +$/);
+  assert.match(screen[5], /^ {2}⠸ A +p {2}a {2}$/);
+  assert.match(screen[6], /^ {4}working +$/);
+  assert.match(screen[7], /^ {2}● B +p {2}b {2}$/);
+  assert.match(screen[8], /^ {4}done +$/);
   assert.match(renderScreen({ ...state, working: 0, spinner: undefined }, 140, 24).map(plain)[1], /Tasks {2,}2\/8 agents {2}$/);
   assert.equal(applyProgramStatus(task('x', 'unknown'), [{ id: 'rex-task', state: 'working', msg: 'bash' }]).state, 'working');
   assert.equal(items(buildView(TASKS_TAB, { tasks: [applyProgramStatus(task('x', 'unknown'), [{ id: 'rex-task', state: 'working' }])], prs: [], records: [], linear: { status: 'ok', open: [], done: [] } }))[0].agent.spin, true);
@@ -723,10 +711,9 @@ test('the Machine view leads with CPU and memory, lists stale and unsure process
   assert.deepEqual(actionsFor(items[2], []), [['enter', 'full command'], ['h', 'hide']]);
   assert.deepEqual(meta(items[0], Date.now()), ['its Rex tab was closed', '1.0 GiB', '50% CPU', 'started 1h ago', '~/dev/app']);
   const screen = renderScreen({ tab: TODAY_TAB, machineView: true, rows, cursor: rows.indexOf(items[0]), counts: [0], confirm: { kind: 'process-stop', process: items[0].process }, capacity: { used: 1, max: 8 }, now: Date.now() }, 120, 40).map(plain);
-  assert.match(screen[2], /^ +$/, 'no tab is underlined while Machine is open');
-  assert.match(screen[4], /^ {2}Machine {3}M or esc goes back/);
+  assert.match(screen[3], /^ {2}Machine {3}M or esc goes back/);
   assert.ok(screen.some((line) => /Stop server 1 \(pid 1\)\?/.test(line)));
-  assert.ok(screen.some((line) => /kills it only if it is still running 6s later/.test(line)));
+  assert.match(screen.map((line) => line.replace(/^[ │]+|[ │]+$/g, '')).join(' '), /kills it only if it is still running 6s later/);
 });
 
 test('the registry stamp changes when a task, PR, checkout or archive is added, rewritten or removed, and tolerates missing folders', () => {
