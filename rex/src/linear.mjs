@@ -495,6 +495,7 @@ export function taskBrief({ goal, context = [], branch, linear = false }) {
     ...context,
     '',
     'Files: Change only the files this task needs. Ask before touching anything outside that scope.',
+    'Screenshots: If this task changes existing rendered UI, make the before shots your first checklist item, before any UI edit: follow "Baseline first" in ~/.agents/skills/pr-screenshots/SKILL.md. If the before state is unreachable, ask Justin before editing. Skip this when nothing rendered changes.',
     'Verification: Run the repository checks relevant to the changed code. Report the exact commands and their results.',
     `Commit: Commit on ${branch} with a conventional message. Do not push${linear ? ', open a PR or change the Linear issue' : ' or open a PR'}.`,
     'Questions: Ask Justin questions and decisions in this session with ask_user_question and wait for his answer. Use caller_ping only when the coordinator must act.',

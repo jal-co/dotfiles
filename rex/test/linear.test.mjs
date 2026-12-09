@@ -331,6 +331,18 @@ test('free-form tasks get a unique slug, branch and a brief without Linear rules
   assert.doesNotMatch(brief, /Linear/);
 });
 
+test('every brief puts UI before shots ahead of the first edit and exempts work with no rendered UI', () => {
+  for (const brief of [taskBrief({ goal: 'Fix the build', branch: 'b' }), issueBrief(issue('PLT-5', 'unstarted'), 'b')]) {
+    const line = brief.split('\n').find((text) => text.startsWith('Screenshots: '));
+    assert.ok(line, 'brief has a Screenshots line');
+    assert.ok(brief.indexOf(line) < brief.indexOf('Verification:'), 'it comes before verification, not at PR time');
+    assert.match(line, /before any UI edit/);
+    assert.match(line, /~\/\.agents\/skills\/pr-screenshots\/SKILL\.md/);
+    assert.match(line, /ask Justin before editing/);
+    assert.match(line, /Skip this when nothing rendered changes/);
+  }
+});
+
 test('repository ranking prefers linked PRs, then team history, then distinctive text, and explains why', async () => {
   const remotes = { '/r/platform': 'https://github.com/mastra-ai/platform.git', '/r/mastra': 'git@github.com:mastra-ai/mastra.git', '/r/norem': '' };
   const code = { '/r/platform': ['billing page', 'storage usage'], '/r/mastra': ['storage usage'] };

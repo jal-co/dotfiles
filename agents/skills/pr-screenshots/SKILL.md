@@ -12,26 +12,52 @@ Attach visual evidence directly to the issue, pull request, or comment so review
 
 <workflow>
 
-1. Capture the before state of existing UI before the first edit, in light and dark. This step is required, not a fallback: a before shot taken later needs a branch switch or a second checkout. If the edit already happened, ask the coordinator for a base worktree and use `mdev shot --base`; never stash or switch the working checkout to recreate the base.
-2. Capture the verified after state in the same themes, viewport, crop, content state, and scroll position.
+1. Capture the before state of existing UI before the first edit to any rendered UI, in light and dark, for every surface and state the change will touch, then record it with `shots.mjs` (see [Baseline first](#baseline-first)). This step is required, not a fallback: a before shot taken later needs a second checkout and a second server.
+2. Capture the verified after state in the same themes, viewport, crop, content state, and scroll position, and record it with `shots.mjs record after` and the same `--route`, `--state`, and `--data`.
 3. Validate every before-and-after pair with `agent-browser diff screenshot --baseline <before.png>` before upload.
 4. Build the block with `scripts/format.mjs --grid`. It writes the ghost and flip for every changed pair and adds their columns, so they are never a separate manual step. Keep images visible instead of placing them in a collapsed section.
-5. Run `scripts/format.mjs --check <body-file>`. Do not publish a UI PR body that fails it.
+5. Run `shots.mjs check`, then `scripts/format.mjs --check <body-file>`. Do not publish a UI PR body that fails either. Put every note `shots.mjs check` prints, such as a waiver or a reconstructed before, in the PR body.
 6. Upload with the platform workflow below.
 7. Open the published issue, pull request, or comment and verify every image or video renders for reviewers. Run `--check <file> --published` on the published body.
+
+## Baseline first
+
+`shots.mjs` keeps a task's shots in one folder inside the checkout's Git directory, so they are never committed, survive new sessions, and are found again by the after capture and the PR. It records each shot's route, state, data, theme, viewport, size, and commit, and refuses a before shot from a checkout that has commits or uncommitted changes, because that checkout no longer shows the before state.
+
+```bash
+SHOTS=~/.agents/skills/pr-screenshots/scripts/shots.mjs
+D="$(node $SHOTS dir)"
+mdev shot platform --path /agents --out "$D/agents-before"     # outside Mastra: the Agent Browser loop below, saving into $D
+node $SHOTS record before "$D"/agents-before-*.png --route /agents --state "list with three agents" --data "seeded test org"
+# implement, verify, then the same route, state and data:
+mdev shot platform --path /agents --out "$D/agents-after"
+node $SHOTS record after "$D"/agents-after-*.png --route /agents --state "list with three agents" --data "seeded test org"
+node $SHOTS check
+```
+
+New UI that has no before state takes `record after --new`. A task with no rendered UI skips this skill.
+
+If the before state cannot be reached before the edit (sign-in, missing data, a service down), MUST stop before editing and ask Justin with `ask_user_question`, naming the concrete blocker. Only his explicit answer waives the before shot; record it with `node $SHOTS waive --reason "<his words>"`. MUST NOT substitute a blank page, another route, or the after state, because a reviewer reads any image in the Before column as the base.
+
+### Recover a missed baseline
+
+When the edit already happened, capture the base from a separate checkout. The task's own authorization covers this; it needs no new permission round and no new agent:
+
+```bash
+REF="$(node $SHOTS reference)"    # detached checkout at the merge base, beside the task checkout; reused if it exists
+mdev shot platform --path /agents --out "$D/agents" --base "$REF"    # writes agents-before-*.png and agents-after-*.png
+node $SHOTS record before "$D"/agents-before-*.png --from "$REF" --route /agents --state "list with three agents" --data "seeded test org"
+```
+
+Outside Mastra, start the app from `$REF` on its own port and capture it with the Agent Browser loop. MUST NOT stash, switch, reset, or `git checkout <base> -- <files>` in the task checkout, because that risks the implementation and the before shot would show a hybrid. MUST NOT edit or commit in `$REF`. Stop any server you start there (`mdev down` inside it). Nothing removes `$REF` automatically and Rex cleanup does not know it, so name its path in the final report. Ask Justin only when access fails or the checkout's ownership is unclear.
+
+## Capture settings
 
 Capture at 1440x1000 CSS pixels and device pixel ratio 2, the task-browser default. Never capture mobile or 320px widths for PR evidence. Use only the task browser, `mdev shot`, or Agent Browser with an isolated session, never a personal browser profile or its cookies, and keep tokens, keys, and personal data out of every frame.
 
 ## Mastra: `mdev shot`
 
-In a Mastra worktree, one command captures light and dark for a route in one browser session, signed in as the Platform test user:
-
-```bash
-mdev shot studio --path /agents --out ./shots/before     # before the edit
-mdev shot studio --path /agents --out ./shots/after      # after the edit
-```
-
-For Storybook, pass the canvas URL as the path, such as `--path '/iframe.html?id=layout-sidebar--default&viewMode=story'`; `mdev shot` sets the `globals=theme:` parameter per theme. When the coordinator provides a base worktree, `--base <base-worktree>` shoots both checkouts at the same time and writes `<out>-before-<theme>.png` beside `<out>-after-<theme>.png`.
+In a Mastra worktree, one command captures light and dark for a route in one browser session, signed in as the Platform test user, as shown in [Baseline first](#baseline-first). For Storybook, pass the canvas URL as the path, such as `--path '/iframe.html?id=layout-sidebar--default&viewMode=story'`; `mdev shot` sets the `globals=theme:` parameter per theme. `--base <checkout>` shoots both checkouts at the same time and writes `<out>-before-<theme>.png` beside `<out>-after-<theme>.png`.
 
 ## Agent Browser capture
 
@@ -39,16 +65,16 @@ When Agent Browser drives the capture, produce both themes in one browser sessio
 
 ```bash
 agent-browser set media light
-agent-browser screenshot ./before-light.png
+agent-browser screenshot "$D/before-light.png"
 agent-browser set media dark
-agent-browser screenshot ./before-dark.png
+agent-browser screenshot "$D/before-dark.png"
 ```
 
 After implementation, recapture the same routes and states, then validate each pair:
 
 ```bash
 agent-browser set media dark
-agent-browser diff screenshot --baseline ./before-dark.png --output ./pair-check-dark.png
+agent-browser diff screenshot --baseline "$D/before-dark.png" --output ./pair-check-dark.png
 ```
 
 A dimension-mismatch result means the viewport, device pixel ratio, or crop drifted; recapture rather than resizing an image. Inspect the reported mismatch regions: changes outside the edited surface are unintended regressions to fix or report, not evidence to upload. The generated red-highlight diff image is a validation artifact only. Never attach it; reviewers can't tell old positions from new ones in it. Show what moved with the ghost and flip below. Use `--selector <sel>` on `screenshot` capture and `diff screenshot` for element-scoped pairs, including Storybook's `#storybook-root`.
@@ -167,7 +193,7 @@ The authenticated GitHub account MUST have write access to upload media. GitHub 
 
 `scripts/format.mjs` (vendored from vercel-labs/before-and-after, PolyForm Shield, license beside it; we added `--grid` and the alt flags) formats existing local media and replaces one `<!-- before-and-after:start/end -->` block in the PR body, so redone screenshots never duplicate evidence. It errors on a missing file, whitespace in a path, a path outside the working directory, mismatched pair counts, an incomplete or repeated marker, and a before image paired with an after video.
 
-Run it from the directory that holds the media. `--grid` with a `--label` per theme emits the grid from the format section, one row per theme, and writes the ghost and flip for each changed pair; `--attach-list` lists them with the screenshots. `--before-alt` and `--after-alt` set specific alt text. Alt flags are matched to pairs by position, so pass one for every pair or none:
+Run it from the directory that holds the media, `cd "$D"`. `--grid` with a `--label` per theme emits the grid from the format section, one row per theme, and writes the ghost and flip for each changed pair; `--attach-list` lists them with the screenshots. `--before-alt` and `--after-alt` set specific alt text. Alt flags are matched to pairs by position, so pass one for every pair or none:
 
 ```bash
 SCRIPT=~/.agents/skills/pr-screenshots/scripts/format.mjs
@@ -213,7 +239,8 @@ Use `HttpClient` for binary uploads. Use a new filename when replacing an attach
 
 <quality-checklist>
 
-- Existing UI has matched before-and-after evidence in light and dark themes when supported.
+- Existing UI has matched before-and-after evidence in light and dark themes when supported, and `shots.mjs check` passes.
+- A before shot recovered from a base checkout, or waived by Justin, is labelled that way in the PR.
 - Each comparison pair has identical CSS viewport, device pixel ratio, zoom, visual scale, crop, output dimensions, and capture method.
 - Playground UI captures contain only `#storybook-root`, with no Storybook or browser chrome.
 - Every image has specific alt text.
