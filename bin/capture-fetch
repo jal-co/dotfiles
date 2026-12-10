@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+"""Fetch a Scrawl (.scrawl) or Hex Annotate (.hexannotation) bundle from the Mac.
+
+usage: capture-fetch [--media] [--refresh] <bundle path | pasted capture line | bundle name | latest-scrawl | latest-hex>
+
+Prints the local bundle path. On the Mac it only validates and prints the original path.
+On other hosts it copies the bundle into ~/.cache/captures/<name> over the Mac SSH host
+in rex/config/hosts.json. recording.* and audio.wav are skipped unless --media is given.
+"""
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+ROOTS = {
+    "scrawl": "Library/Application Support/scrawl/captures",
+    "hexannotation": "Library/Application Support/hex/annotations",
+}
+LATEST = {"latest-scrawl": "scrawl", "latest-hex": "hexannotation"}
+NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\.(scrawl|hexannotation)$")
+MEDIA = ("recording.mp4", "recording.mov", "audio.wav")
+CACHE = os.path.expanduser("~/.cache/captures")
+
+
+def fail(message, code=2):
+    print("capture-fetch: " + message, file=sys.stderr)
+    sys.exit(code)
+
+
+def parse(arg):
+    """Return (kind, name) for a bundle reference, or (kind, None) for latest."""
+    if arg in LATEST:
+        return LATEST[arg], None
+    found = re.search(r"(?:^|·\s*)((?:~|/)[^\]\n]*?\.(?:scrawl|hexannotation))/?\s*(?:\]|$)", arg.strip())
+    path = found.group(1) if found else arg.strip().rstrip("/")
+    name = os.path.basename(path)
+    match = NAME.match(name)
+    if not match:
+        fail("not a .scrawl or .hexannotation bundle: " + arg)
+    kind = match.group(1)
+    if "/" in path:
+        parent = os.path.dirname(path)
+        parent = re.sub(r"^(~|/Users/[^/]+)/", "", parent)
+        if parent != ROOTS[kind]:
+            fail("refusing a bundle outside the %s capture folder: %s" % (kind, path))
+    return kind, name
+
+
+def mac_host():
+    here = os.path.dirname(os.path.realpath(__file__))
+    with open(os.path.join(here, "..", "rex", "config", "hosts.json")) as f:
+        return json.load(f)["hosts"]["mac"]["ssh"]
+
+
+def ssh(command):
+    return subprocess.Popen(
+        ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", mac_host(), command],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+
+
+def ssh_error(proc, err):
+    if proc.returncode == 255:
+        fail("the Mac is unreachable over SSH (asleep or offline?); nothing was fetched", 3)
+    fail(err.decode(errors="replace").strip() or "remote command failed (exit %d)" % proc.returncode, 4)
+
+
+def remote_latest(kind):
+    root = shlex.quote(ROOTS[kind])
+    proc = ssh("cd ~/%s && ls -t | grep -E '\\.%s$' | head -n 1" % (root, kind))
+    out, err = proc.communicate()
+    if proc.returncode != 0:
+        ssh_error(proc, err)
+    name = out.decode().strip()
+    if not NAME.match(name):
+        fail("no %s bundles on the Mac" % kind, 4)
+    return name
+
+
+def safe_members(archive, name):
+    for member in archive:
+        parts = member.name.split("/")
+        if parts[0] != name or ".." in parts or member.name.startswith("/"):
+            fail("unexpected archive entry %r; nothing was kept" % member.name, 5)
+        if not (member.isdir() or member.isfile()):
+            fail("refusing link or special file %r; nothing was kept" % member.name, 5)
+        yield member
+
+
+def fetch(kind, name, media, refresh):
+    dest = os.path.join(CACHE, name)
+    if os.path.isdir(dest) and not refresh:
+        return dest
+    excludes = "" if media else " ".join("--exclude %s" % shlex.quote(name + "/" + m) for m in MEDIA)
+    command = "cd ~/%s && test -d %s && test ! -L %s && COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata %s -cf - %s" % (
+        shlex.quote(ROOTS[kind]), shlex.quote(name), shlex.quote(name), excludes, shlex.quote(name))
+    os.makedirs(CACHE, exist_ok=True)
+    staging = tempfile.mkdtemp(prefix=".fetch-", dir=CACHE)
+    try:
+        proc = ssh(command)
+        try:
+            with tarfile.open(fileobj=proc.stdout, mode="r|") as archive:
+                for member in safe_members(archive, name):
+                    archive.extract(member, staging, filter="data")
+        except tarfile.ReadError:
+            pass
+        err = proc.stderr.read()
+        proc.wait()
+        if proc.returncode != 0:
+            if proc.returncode == 1 and not err:
+                fail("bundle not found on the Mac: ~/%s/%s" % (ROOTS[kind], name), 4)
+            ssh_error(proc, err)
+        fetched = os.path.join(staging, name)
+        if not os.path.isdir(fetched):
+            fail("the Mac sent no bundle for " + name, 4)
+        if os.path.isdir(dest):
+            old = tempfile.mkdtemp(prefix=".old-", dir=CACHE)
+            os.rename(dest, os.path.join(old, name))
+            os.rename(fetched, dest)
+            shutil.rmtree(old)
+        else:
+            os.rename(fetched, dest)
+        return dest
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+
+
+def main(argv):
+    flags = {a for a in argv if a in ("--media", "--refresh")}
+    rest = [a for a in argv if a not in flags]
+    if len(rest) != 1 or rest[0] in ("-h", "--help"):
+        print(__doc__.strip(), file=sys.stderr)
+        sys.exit(2)
+    kind, name = parse(rest[0])
+    if sys.platform == "darwin":
+        root = os.path.expanduser("~/" + ROOTS[kind])
+        if not name:
+            bundles = [n for n in os.listdir(root) if n.endswith("." + kind)]
+            if not bundles:
+                fail("no %s bundles in %s" % (kind, root), 4)
+            name = max(bundles, key=lambda n: os.path.getmtime(os.path.join(root, n)))
+        path = os.path.join(root, name)
+        if not os.path.isdir(path) or os.path.islink(path):
+            fail("bundle not found: " + path, 4)
+        print(path)
+        return
+    name = name or remote_latest(kind)
+    dest = fetch(kind, name, "--media" in flags, "--refresh" in flags)
+    print(dest)
+    sheet = [s for s in ("contact-sheet.png", "contact-sheet.webp") if os.path.exists(os.path.join(dest, s))]
+    if sheet:
+        print("contact sheet: " + os.path.join(dest, sheet[0]), file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

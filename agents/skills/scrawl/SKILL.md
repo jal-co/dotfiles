@@ -42,7 +42,7 @@ Other files: `scrawl.json` is the full manifest (keyframes, `marks` with shape a
 
 ## The scrawl CLI
 
-`scrawl` is the Scrawl app's own binary. If `command -v scrawl` finds nothing, use `/Applications/Scrawl.app/Contents/MacOS/scrawl` (or the same path under `~/Applications`), and tell the person they can put it on PATH with Install in Scrawl's Settings › Agents. It runs only on the Mac with Scrawl installed. Anywhere else, read `contact-sheet.png`, `frames/` and `scrawl.json` directly. Every command takes a bundle path, and most default to `latest`, the newest capture. Quote the path, because it usually contains `Application Support`.
+`scrawl` is the Scrawl app's own binary. If `command -v scrawl` finds nothing, use `/Applications/Scrawl.app/Contents/MacOS/scrawl` (or the same path under `~/Applications`), and tell the person they can put it on PATH with Install in Scrawl's Settings › Agents. It runs only on the Mac with Scrawl installed. Anywhere else, read `contact-sheet.png`, `frames/` and `scrawl.json` directly. When the bundle path is on the Mac and you are not, run `capture-fetch '<pasted line or bundle path>'` (or `capture-fetch latest-scrawl`). It copies the bundle over SSH into `~/.cache/captures/` and prints the local path. Add `--media` for the video and audio, and `--refresh` for a newer copy. It does the same for Hex Annotate `.hexannotation` bundles (`latest-hex`), which hold `contact-sheet.webp`, `frames/`, `annotation.json` and `summary.md`. Every command takes a bundle path, and most default to `latest`, the newest capture. Quote the path, because it usually contains `Application Support`.
 
 ### Look closer at a moment
 

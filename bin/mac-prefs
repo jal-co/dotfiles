@@ -1,0 +1,258 @@
+#!/usr/bin/env python3
+"""Back up and restore Hex and Tinycast preferences through ~/dotfiles-private.
+
+usage:
+  mac-prefs backup [--dry-run]   snapshot the Mac's prefs into ~/dotfiles-private/config/{hex,tinycast}
+                                 (from another host it reads the Mac over SSH)
+  mac-prefs restore [--dry-run | --apply]
+                                 on a Mac, show what differs from the snapshot; --apply writes it,
+                                 backing up each target first
+
+Only durable preferences are kept: Hex's writable settings, its vocabulary and transform config,
+and Tinycast's defaults. History, transcripts, recordings, captures, models, databases, caches,
+window state, device choices and credential-like keys are never read into the snapshot.
+Output names keys and files, never their values. Set DOTFILES_PRIVATE to use another checkout.
+"""
+import base64
+import json
+import os
+import plistlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+HOME = os.path.expanduser("~")
+HEX = "/Applications/Hex.app/Contents/MacOS/hex"
+HEX_SETTINGS = HOME + "/Library/Application Support/hex/settings.json"
+HEX_FILES = {
+    "hex/hex.config.ts": HOME + "/.config/hex/hex.config.ts",
+    "hex/punct-prefix.txt": HOME + "/.config/hex/punct-prefix.txt",
+    "hex/punct-prompt.txt": HOME + "/.config/hex/punct-prompt.txt",
+    "hex/hex-punct": HOME + "/.local/bin/hex-punct",
+}
+TINYCAST = "com.abueammar.tinycast"
+# Device, machine, iCloud account and window state, not preferences.
+HEX_SKIP = {"microphone", "transcription_recents"}
+TINYCAST_SKIP = re.compile(r"^(CK|CloudKit|NSWindow|NSNavPanel|NSOSPLastRootDirectory|NSStatusItem|AppleLanguages)")
+SECRET_KEY = re.compile(r"api[_-]?key|token|secret|passw|bearer|cookie|credential", re.I)
+SECRET_VALUE = re.compile(rb"sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|xox[abpr]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY")
+
+
+def fail(message, code=2):
+    print("mac-prefs: " + message, file=sys.stderr)
+    sys.exit(code)
+
+
+def strip_secrets(value, path, dropped):
+    if isinstance(value, dict):
+        out = {}
+        for k, v in value.items():
+            if SECRET_KEY.search(k):
+                dropped.append(path + k)
+            else:
+                out[k] = strip_secrets(v, path + k + ".", dropped)
+        return out
+    if isinstance(value, list):
+        return [strip_secrets(v, path, dropped) for v in value]
+    return value
+
+
+def collect():
+    """Runs on the Mac. Returns {snapshot path: bytes} and the dropped key names."""
+    files, dropped = {}, []
+    listed = json.loads(subprocess.run([HEX, "settings", "list", "--json"], check=True, capture_output=True).stdout)
+    settings = {}
+    for item in listed["settings"]:
+        key = item["key"]
+        if not item["writable"] or key in HEX_SKIP:
+            continue
+        if SECRET_KEY.search(key):
+            dropped.append(key)
+            continue
+        settings[key] = strip_secrets(item["value"], key + ".", dropped)
+    files["hex/settings.apply.json"] = json.dumps(settings, indent=2, sort_keys=True).encode() + b"\n"
+    with open(HEX_SETTINGS) as f:
+        files["hex/vocabulary.json"] = json.dumps(json.load(f).get("vocabulary", []), indent=2).encode() + b"\n"
+    for snap, real in HEX_FILES.items():
+        if os.path.isfile(real):
+            with open(real, "rb") as f:
+                files[snap] = f.read()
+    exported = subprocess.run(["defaults", "export", TINYCAST, "-"], check=True, capture_output=True).stdout
+    prefs = {}
+    for k, v in plistlib.loads(exported).items():
+        if TINYCAST_SKIP.match(k):
+            continue
+        if SECRET_KEY.search(k):
+            dropped.append("tinycast." + k)
+            continue
+        prefs[k] = v
+    files["tinycast/%s.plist" % TINYCAST] = plistlib.dumps(prefs, sort_keys=True)
+    for snap, data in files.items():
+        if SECRET_VALUE.search(data):
+            fail("%s holds a value that looks like a credential; nothing was written. Move it to Proton Pass first." % snap, 6)
+    return files, dropped
+
+
+def private_dir():
+    return os.path.join(os.environ.get("DOTFILES_PRIVATE", HOME + "/dotfiles-private"), "config")
+
+
+def mac_ssh():
+    here = os.path.dirname(os.path.realpath(__file__))
+    with open(os.path.join(here, "..", "rex", "config", "hosts.json")) as f:
+        return json.load(f)["hosts"]["mac"]["ssh"]
+
+
+def collect_anywhere():
+    if sys.platform == "darwin":
+        return collect()
+    with open(os.path.realpath(__file__), "rb") as script:
+        proc = subprocess.run(
+            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", mac_ssh(), "/usr/bin/python3 - --collect"],
+            stdin=script, capture_output=True)
+    if proc.returncode == 255:
+        fail("the Mac is unreachable over SSH (asleep or offline?); nothing was written", 3)
+    if proc.returncode != 0:
+        sys.stderr.write(proc.stderr.decode(errors="replace"))
+        sys.exit(proc.returncode)
+    payload = json.loads(proc.stdout)
+    return {k: base64.b64decode(v) for k, v in payload["files"].items()}, payload["dropped"]
+
+
+def write_atomic(path, data, mode=None):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".mac-prefs-", dir=os.path.dirname(path))
+    with os.fdopen(fd, "wb") as f:
+        f.write(data)
+    if mode is not None:
+        os.chmod(tmp, mode)
+    os.replace(tmp, path)
+
+
+def read(path):
+    try:
+        with open(path, "rb") as f:
+            return f.read()
+    except FileNotFoundError:
+        return None
+
+
+def backup(dry_run):
+    files, dropped = collect_anywhere()
+    root = private_dir()
+    for snap, data in sorted(files.items()):
+        target = os.path.join(root, snap)
+        old = read(target)
+        state = "new" if old is None else "same" if old == data else "changed"
+        print("%-8s %s (%d bytes)" % (state, snap, len(data)))
+        if not dry_run and state != "same":
+            write_atomic(target, data, 0o755 if snap == "hex/hex-punct" else 0o644)
+    vocab = json.loads(files["hex/vocabulary.json"])
+    print("hex: %d settings, %d vocabulary entries" % (len(json.loads(files["hex/settings.apply.json"])), len(vocab)))
+    if dropped:
+        print("left out as credential-like: " + ", ".join(sorted(dropped)))
+    print(("dry run; nothing written to " if dry_run else "wrote to ") + root)
+
+
+def merge(current, wanted):
+    """Keys the snapshot left out, such as stripped credentials, keep their current values."""
+    if isinstance(current, dict) and isinstance(wanted, dict):
+        out = dict(current)
+        for k, v in wanted.items():
+            out[k] = merge(current.get(k), v)
+        return out
+    return wanted
+
+
+def running(name):
+    return subprocess.run(["pgrep", "-x", name], capture_output=True).returncode == 0
+
+
+def stamp(path):
+    if os.path.exists(path):
+        shutil.copy2(path, "%s.bak-mac-prefs-%s" % (path, time.strftime("%Y%m%d%H%M%S")))
+
+
+def restore(apply):
+    if sys.platform != "darwin":
+        fail("restore runs on the Mac it restores")
+    root = private_dir()
+    snap = lambda p: read(os.path.join(root, p))
+    if snap("hex/settings.apply.json") is None:
+        fail("no snapshot in %s; run mac-prefs backup and pull dotfiles-private first" % root)
+    blocked = []
+
+    wanted = json.loads(snap("hex/settings.apply.json"))
+    current = {i["key"]: i["value"] for i in json.loads(subprocess.run(
+        [HEX, "settings", "list", "--json"], check=True, capture_output=True).stdout)["settings"]}
+    merged = {k: merge(current[k], v) for k, v in wanted.items() if k in current}
+    differ = {k: v for k, v in merged.items() if current[k] != v}
+    print("hex settings: %d differ%s" % (len(differ), (": " + ", ".join(sorted(differ))) if differ else ""))
+    if apply and differ:
+        with tempfile.NamedTemporaryFile("w", suffix=".json") as f:
+            json.dump(differ, f)
+            f.flush()
+            subprocess.run([HEX, "settings", "apply", f.name], check=True)
+
+    with open(HEX_SETTINGS) as f:
+        settings = json.load(f)
+    vocab = json.loads(snap("hex/vocabulary.json"))
+    if settings.get("vocabulary", []) != vocab:
+        print("hex vocabulary: differs (%d in snapshot, %d here)" % (len(vocab), len(settings.get("vocabulary", []))))
+        if apply and running("hex"):
+            blocked.append("quit Hex, then rerun to restore its vocabulary")
+        elif apply:
+            stamp(HEX_SETTINGS)
+            settings["vocabulary"] = vocab
+            write_atomic(HEX_SETTINGS, json.dumps(settings, indent=2).encode() + b"\n")
+    else:
+        print("hex vocabulary: same")
+
+    for name, real in HEX_FILES.items():
+        data = snap(name)
+        if data is None or read(real) == data:
+            continue
+        print("file differs: " + real.replace(HOME, "~"))
+        if apply:
+            stamp(real)
+            write_atomic(real, data, 0o755 if name == "hex/hex-punct" else 0o644)
+
+    data = snap("tinycast/%s.plist" % TINYCAST)
+    if data is not None:
+        wanted = plistlib.loads(data)
+        current = plistlib.loads(subprocess.run(["defaults", "export", TINYCAST, "-"], check=True, capture_output=True).stdout)
+        differ = sorted(k for k, v in wanted.items() if current.get(k) != v)
+        print("tinycast defaults: %d differ%s" % (len(differ), (": " + ", ".join(differ)) if differ else ""))
+        if apply and differ and running("Tinycast"):
+            blocked.append("quit Tinycast, then rerun to restore its defaults")
+        elif apply and differ:
+            backup_path = "%s/Library/Preferences/%s.plist.bak-mac-prefs-%s" % (HOME, TINYCAST, time.strftime("%Y%m%d%H%M%S"))
+            subprocess.run(["defaults", "export", TINYCAST, backup_path], check=True)
+            current.update(wanted)
+            subprocess.run(["defaults", "import", TINYCAST, "-"], input=plistlib.dumps(current), check=True)
+
+    for message in blocked:
+        print("blocked: " + message)
+    if not apply:
+        print("dry run; rerun with --apply to write")
+    sys.exit(1 if blocked else 0)
+
+
+def main(argv):
+    if argv == ["--collect"]:
+        files, dropped = collect()
+        json.dump({"files": {k: base64.b64encode(v).decode() for k, v in files.items()}, "dropped": dropped}, sys.stdout)
+    elif argv[:1] == ["backup"] and set(argv[1:]) <= {"--dry-run"}:
+        backup("--dry-run" in argv)
+    elif argv[:1] == ["restore"] and argv[1:] in ([], ["--dry-run"], ["--apply"]):
+        restore("--apply" in argv)
+    else:
+        print(__doc__.strip(), file=sys.stderr)
+        sys.exit(2)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
