@@ -42,8 +42,16 @@
 "brew-cask:zed" = "latest"
 
 [tasks.bootstrap]
-run = "npm install -g agent-browser@0.45.0 corepack vercel && mise run hooks && mise run scrawl"
+run = "npm install -g agent-browser@0.45.0 corepack vercel && mise run hooks && mise run scrawl && mise run hex"
 
 [tasks.scrawl]
 description = "Put the Scrawl CLI from Scrawl.app on PATH"
 run = "mkdir -p ~/.local/bin && ln -sf /Applications/Scrawl.app/Contents/MacOS/scrawl ~/.local/bin/scrawl"
+
+# Not in bootstrap.packages: mise 2026.10 needs Ruby 3 to read a tapped cask, and macOS ships Ruby 2.6.
+[tasks.hex]
+description = "Install Hex from its Homebrew tap and put the hex CLI on PATH"
+run = """
+brew list --cask anomalyco/tap/hex >/dev/null 2>&1 || brew install --cask anomalyco/tap/hex
+mkdir -p ~/.local/bin && ln -sf /Applications/Hex.app/Contents/MacOS/hex ~/.local/bin/hex
+"""
