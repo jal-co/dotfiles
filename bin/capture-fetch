@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Fetch a Scrawl (.scrawl) or Hex Annotate (.hexannotation) bundle from the Mac.
+"""Fetch a Hex Annotate (.hexannotation) capture, or a legacy Scrawl (.scrawl) bundle, from the Mac.
 
-usage: capture-fetch [--media] [--refresh] <bundle path | pasted capture line | bundle name | latest-scrawl | latest-hex>
+usage: capture-fetch [--media] [--refresh] <bundle path | pasted capture line | bundle name | latest-hex | latest-scrawl>
 
 Prints the local bundle path. On the Mac it only validates and prints the original path.
 On other hosts it copies the bundle into ~/.cache/captures/<name> over the Mac SSH host

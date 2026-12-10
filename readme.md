@@ -77,7 +77,7 @@ Every skill lives in `agents/skills`, linked as `~/.agents/skills`, which Pi, Cl
 
 MCP servers live in `mcp.json`. Manage them with `pi mcp list`, `pi mcp login <server>`, and `/mcp`. API keys go in `~/.zshrc.local`.
 
-`capture-fetch` copies a Scrawl or Hex Annotate bundle from the Mac into `~/.cache/captures` on another host. `mac-prefs backup` snapshots Hex and Tinycast preferences, including Hex's vocabulary, into `~/dotfiles-private/config`, and `mac-prefs restore --apply` puts them back on a Mac.
+`capture-fetch` copies a Hex Annotate capture, or a legacy Scrawl bundle, from the Mac into `~/.cache/captures` on another host. `mac-prefs backup` snapshots Hex and Tinycast preferences, including Hex's vocabulary, into `~/dotfiles-private/config`, and `mac-prefs restore --apply` puts them back on a Mac.
 
 ### Local-only content
 
