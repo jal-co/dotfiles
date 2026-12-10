@@ -15,6 +15,9 @@ starship  = { version = "latest", os = ["linux"] }
 gitleaks  = { version = "latest", os = ["linux"] }
 uv        = { version = "latest", os = ["linux"] }
 "npm:oxlint" = { version = "latest", os = ["linux"] }
+# Outside node's own bin, so a node auto-update can't drop them; mdev login and task-browser call them.
+"npm:pnpm" = { version = "10", os = ["linux"] }
+"npm:agent-browser" = { version = "0.45", os = ["linux"] }
 "npm:portless" = "latest"
 # Pinned: the filters and import-filtered.py are tested against this release.
 atuin = "18.25.1"
