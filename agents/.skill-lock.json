@@ -63,6 +63,16 @@
       "skillFolderHash": "4e4a80a6dbfa80f9ffd01970e152b1839c1d0502",
       "installedAt": "2026-10-20T15:02:53.438Z",
       "updatedAt": "2026-10-20T15:02:53.438Z"
+    },
+    "tear": {
+      "source": "anomalyco/tear",
+      "sourceType": "github",
+      "sourceUrl": "https://github.com/anomalyco/tear.git",
+      "skillPath": "skills/tear/SKILL.md",
+      "skillFolderHash": "d600e8ff0b034f23c78448852a513345fe2f4aca",
+      "commit": "0ec1fd441f5b0ab795ccaf195c20804da3d31a1a",
+      "installedAt": "2026-12-11T18:44:00.295Z",
+      "updatedAt": "2026-12-11T18:44:00.295Z"
     }
   },
   "dismissed": {
