@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { Type } from '@sinclair/typebox';
 import { RexSurfaceProvider, repositoryFor, surfaceTarget } from './provider.ts';
-import { discardCheckout, RexWorktrees, uncommitted, withinHead } from './worktrees.ts';
+import { discardCheckout, RexWorktrees, uncommitted, unpushed, withinHead } from './worktrees.ts';
 import { infrastructureFor, releaseInfrastructure } from './runtime.ts';
 import { coordinatorInstructions } from './instructions.ts';
 import { readModules } from './module-config.ts';
@@ -22,7 +22,7 @@ import { cleanupTask, forceCleanupTask } from './cleanup.ts';
 import { registerWork } from './work-tool.ts';
 import { goalSessionFor, handleSibling, liveTask, sendOutcome } from './goals.ts';
 import { logFriction, updateWork } from './work.ts';
-import { BUSY, flushFollowUps, queueFollowUp } from './outbox.ts';
+import { BUSY, flushFollowUps, pendingFollowUps, queueFollowUp } from './outbox.ts';
 import rexTask from './task.ts';
 import { claimRemoteEvents, finishRemoteEvent, forwardOrSend, linkStatus, loadHosts, remoteEventText, remoteSnapshot, selfName, workerConnected } from './hosts.ts';
 
@@ -75,7 +75,24 @@ export default async function rexAgents(pi: ExtensionAPI) {
     latestContext?.ui.notify(`Could not reach ${name}: ${text}`, 'warning');
     return 'gone';
   };
-  const work = registerWork(pi, { wake: toTask });
+  const work = registerWork(pi, { wake: toTask, organizer: {
+    facts: (ctx) => ({
+      tasks: new TaskStore().list(), prs: pullRequests.entries(ctx.cwd), origin: ctx.cwd,
+      alive: (task) => { const state = recovery?.probe({ ...task }).state; return state === 'crashed' ? false : state === 'alive' ? true : undefined; },
+      outbox: new Map(pendingFollowUps().map((row) => [row.name, row.messages.length])),
+    }),
+    clean: async (name, ctx) => {
+      const task = new TaskStore().list().filter((row) => row.originCwd === ctx.cwd && row.name === name && row.worktree)
+        .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))[0];
+      const checkout = task && worktrees.records().find((record) => record.path === task.worktree && !record.removed);
+      if (!checkout) return undefined;
+      if (!task.stopConfirmed && (['working', 'blocked', 'stopping'].includes(task.state) || task.queued || task.dispatching)) return { kept: `${name} is still working` };
+      if (uncommitted(checkout.path).length) return { kept: 'it has uncommitted changes' };
+      if (unpushed(checkout.path)) return { kept: 'it has commits that are on no remote' };
+      const done = await cleanup({ id: task.logicalId ?? task.id, checkout: checkout.path, preserve: false }, ctx);
+      return done.ok && worktrees.records().some((record) => record.path === checkout.path && record.removed) ? { removed: done.text } : { kept: done.text };
+    },
+  } });
   const noteFriction = (kind, task, text) => {
     try { updateWork((doc) => logFriction(doc, { kind, task, text: text.slice(0, 500) })); } catch (error) { reportModuleError(error); }
   };

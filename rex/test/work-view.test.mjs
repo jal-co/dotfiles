@@ -7,7 +7,8 @@ import { test } from 'node:test';
 import { TABS, TASKS_TAB, buildView, inbox, withoutHidden } from '../src/linear.mjs';
 import { LinearApp, actionsFor, legend } from '../src/linear-tui.mjs';
 import { renderScreen } from './screen.mjs';
-import { addWork, changeWork, readWork, recordRelease, updateWork } from '../src/work.ts';
+import { addWork, changeWork, findWork, readWork, recordRelease, updateWork } from '../src/work.ts';
+import { logGoal } from '../src/goals.ts';
 
 const items = (rows) => rows.filter((row) => row.kind === 'item');
 const base = { tasks: [], prs: [], records: [], archive: [], linear: { status: 'ok', open: [], done: [] } };
@@ -219,4 +220,7 @@ test('Tasks lists goals first with their fixes in landing order and landed count
   assert.deepEqual(goalRows.map((row) => [row.key, row.title]), [['w:w5', 'Slack approvals'], ['w:w5:w4', '↳ Toast overflow should wrap upstream'], ['w:w5:w1', '↳ Alert template card alignment']]);
   assert.deepEqual(goalRows[0].work.landed, 1);
   assert.ok(items(rows).some((row) => row.key === 'w:w1' && row.parent === 'w:w3'), 'a fix also in a batch still shows under the batch');
+  const logged = updateWork((doc) => { for (const text of ['one', 'two', 'three', 'four']) logGoal(findWork(doc, 'w5'), text, '2026-12-14T15:04:00.000Z'); }).doc;
+  const notes = buildView(TASKS_TAB, { ...base, work: logged }).filter((row) => row.kind === 'note' && row.text.includes('12-14 15:04'));
+  assert.deepEqual(notes.map((row) => row.text), ['    12-14 15:04  two', '    12-14 15:04  three', '    12-14 15:04  four'], 'the last three changelog lines sit under the goal');
 });

@@ -273,7 +273,9 @@ export function workView(data, { showStopped = false } = {}) {
   const goals = open.filter((entry) => entry.kind === 'goal');
   const ready = batches.filter((entry) => workStatus(doc, entry) === 'ready');
   const loose = (entry) => entry.kind === 'fix' && !batches.includes(batchOf(doc, entry.id)) && !goals.includes(goalOf(doc, entry.id));
-  const goalRows = (goal) => [workItem(doc, goal), ...goal.members.map((member) => workItem(doc, findWork(doc, member.id), goal))];
+  // The organizer's latest routine changes, so Justin sees what moved without being told.
+  const changelog = (goal) => (goal.log ?? []).slice(-3).map((row) => note(`    ${row.at.slice(5, 16).replace('T', ' ')}  ${cleanText(row.text)}`));
+  const goalRows = (goal) => [workItem(doc, goal), ...goal.members.map((member) => workItem(doc, findWork(doc, member.id), goal)), ...changelog(goal)];
   return [
     ...section('Goals', goals.flatMap(goalRows)),
     ...section('Ready to land', ready.flatMap(batchRows)),

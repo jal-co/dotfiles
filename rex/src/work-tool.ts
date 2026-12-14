@@ -28,12 +28,19 @@ export function runWork(params, file?: string) {
 
 type Wake = (task: string, message: string, ctx) => Promise<'sent' | 'busy' | 'gone'>;
 
-export function registerWork(pi: ExtensionAPI, { wake }: { wake?: Wake } = {}) {
+type Organizer = { facts: (ctx) => object; clean: (task: string, ctx) => Promise<{ removed?: string; kept?: string } | undefined> };
+
+export function registerWork(pi: ExtensionAPI, { wake, organizer }: { wake?: Wake; organizer?: Organizer } = {}) {
   let heartbeat: WorkHeartbeat | undefined;
   pi.on('session_start', async (_event, ctx) => {
     await heartbeat?.close();
     heartbeat = new WorkHeartbeat({
       wake: wake && ((task, message) => wake(task, message, ctx)),
+      organizer: organizer && { facts: () => organizer.facts(ctx), clean: (task) => organizer.clean(task, ctx) },
+      decide: (decisions) => pi.sendMessage({
+        customType: 'rex_goal_decisions', display: true,
+        content: `The goal organizer tidied what it could and needs a decision on:\n${decisions.map((line) => `- ${line}`).join('\n')}\nTell Justin one plain line each, with your recommendation. Routine changes are already in each goal's changelog.`,
+      }, { triggerTurn: true, deliverAs: 'followUp' }),
       send: (notes) => pi.sendMessage({
         customType: 'rex_work_heartbeat', display: true,
         content: `Work queue heartbeat, a status notice and not approval:\n${notes.map((note) => `- ${note}`).join('\n')}\nTell Justin in one short line per item. Do not start, publish or clean up anything because of it; resumed tasks already have their instructions.`,

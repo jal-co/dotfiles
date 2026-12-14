@@ -49,6 +49,8 @@ export function validateWork(doc) {
       if (!LINKS[key]?.test(value)) fail(`${entry.id} has an invalid ${cleanText(key)} link.`);
     }
     if (entry.flag !== undefined) text(entry.flag.text, 500, `${entry.id} flag`);
+    for (const field of ['quiet', 'cleanup']) if (entry[field] !== undefined) text(entry[field], 500, `${entry.id} ${field}`);
+    if (entry.log !== undefined && !(entry.kind === 'goal' && Array.isArray(entry.log) && entry.log.every((row) => !Number.isNaN(Date.parse(row?.at)) && text(row.text, 500, `${entry.id} log`)))) fail(`${entry.id} has an invalid changelog.`);
     if (entry.dismissed !== undefined && !(Array.isArray(entry.dismissed) && entry.dismissed.every((url) => LINKS.pr.test(url)))) fail(`${entry.id} has invalid dismissed flags.`);
     if (entry.merged !== undefined && !Number.isSafeInteger(entry.merged.number)) fail(`${entry.id} has invalid merge evidence.`);
     if (!Array.isArray(entry.dependsOn)) fail(`${entry.id} has no dependency list.`);
@@ -168,6 +170,8 @@ export function changeWork(doc, id, changes, now = new Date().toISOString()) {
     if (value) entry.links[key] = value; else delete entry.links[key];
     if (key === 'pr') delete entry.flag;
   }
+  // An organizer flag has no PR to remember, so its text is what stays dismissed.
+  if (changes.dismissFlag && entry.flag?.organizer) entry.quiet = entry.flag.text;
   if (changes.dismissFlag && entry.flag) {
     entry.dismissed = [...new Set([...(entry.dismissed ?? []), entry.flag.pr].filter(Boolean))];
     delete entry.flag;

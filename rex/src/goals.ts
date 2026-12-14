@@ -126,3 +126,57 @@ export function markWoken(doc, marks) {
     if (entry) entry.woke = woke;
   }
 }
+
+const ISSUE = /(?:^|[/_-])([a-z][a-z0-9]{0,9}-\d{1,7})(?=[/_-]|$)/i;
+const IDLE_FLAG = 2 * 3_600_000;
+const LOG_KEPT = 30;
+
+export function logGoal(goal, text, at) {
+  goal.log = [...(goal.log ?? []), { at, text }].slice(-LOG_KEPT);
+}
+
+// Safe goal bookkeeping the heartbeat does itself. Routine changes go to the goal's changelog; returns only what needs a decision.
+export function organize(doc, { tasks, prs, origin, alive = () => undefined, outbox = new Map() }, now = Date.now()) {
+  const at = new Date(now).toISOString();
+  const decisions = [];
+  for (const goal of doc.entries.filter((entry) => entry.kind === 'goal' && !isClosed(entry))) {
+    const members = () => goal.members.map((member) => findWork(doc, member.id));
+    const issues = new Set([goal.links.issue, ...members().map((fix) => fix.links.issue)].filter(Boolean).map((issue) => issue.toUpperCase()));
+    for (const fix of doc.entries.filter((entry) => entry.kind === 'fix' && !isClosed(entry) && !goalOf(doc, entry.id) && issues.has(entry.links.issue?.toUpperCase()))) {
+      goal.members.push({ id: fix.id });
+      logGoal(goal, `added ${fix.id} ${fix.title}: same issue ${fix.links.issue}`, at);
+    }
+    for (const fix of members()) {
+      const name = fix.links.task;
+      const task = name && liveTask(tasks, origin, name);
+      if (name && !fix.links.pr) {
+        const pr = prs.filter((row) => row.name === name && row.state !== 'CLOSED').sort((a, b) => String(b.checkedAt).localeCompare(String(a.checkedAt)))[0];
+        if (pr) { fix.links.pr = pr.url; logGoal(goal, `linked ${fix.id} to ${pr.url}`, at); }
+      }
+      const key = ISSUE.exec(task?.branch ?? '')?.[1]?.toUpperCase();
+      if (key && !fix.links.issue) { fix.links.issue = key; logGoal(goal, `linked ${fix.id} to ${key} from branch ${task.branch}`, at); }
+      const dead = fix.dependsOn.filter((id) => findWork(doc, id).state === 'dropped');
+      if (dead.length) { fix.dependsOn = fix.dependsOn.filter((id) => !dead.includes(id)); logGoal(goal, `${fix.id} no longer waits on dropped ${dead.join(', ')}`, at); }
+      // A stashed task was set aside on purpose; it is not a decision.
+      if (isClosed(fix) || !name || (!task && tasks.some((row) => row.originCwd === origin && row.name === name && row.stashed))) continue;
+      const waiting = outbox.get(name) ?? 0;
+      const gone = !task || alive(task) === false;
+      const idle = !gone && ['done', 'idle'].includes(task.state) && !fix.links.pr && now - (task.updatedAt ?? now) > IDLE_FLAG;
+      const flag = gone ? `${name} is not running while ${fix.id} is open${waiting ? `, and ${waiting} follow-up${waiting === 1 ? '' : 's'} wait for it` : ''}; resume it or drop the fix`
+        : idle ? `${name} has been idle for over two hours with ${fix.id} open and no PR; nudge it or close the fix` : undefined;
+      if (flag && fix.flag?.text !== flag && fix.quiet !== flag && !(fix.flag && !fix.flag.organizer)) {
+        fix.flag = { text: flag, at, organizer: true };
+        decisions.push(`${fix.id} ${fix.title}: ${flag}.`);
+      } else if (!flag && fix.flag?.organizer) {
+        delete fix.flag;
+        logGoal(goal, `${fix.id}: ${name} is running again`, at);
+      }
+    }
+    const all = members();
+    if (all.length && all.every(isClosed) && all.some((fix) => fix.state === 'done')) {
+      changeWork(doc, goal.id, { state: 'done' }, at);
+      logGoal(goal, 'every fix landed or was dropped, so the goal is done', at);
+    }
+  }
+  return decisions;
+}

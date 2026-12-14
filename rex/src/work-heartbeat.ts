@@ -5,8 +5,8 @@ import { isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
 import { isConnectivityError } from './pull-request-watcher.ts';
 import { cleanText } from './tasks.ts';
-import { changeWork, frictionDue, isClosed, logFriction, readWork, recordRelease, updateWork, workFile, workStatus } from './work.ts';
-import { dueWakes, markWoken } from './goals.ts';
+import { changeWork, frictionDue, goalOf, isClosed, logFriction, readWork, recordRelease, updateWork, workFile, workStatus } from './work.ts';
+import { dueWakes, logGoal, markWoken, organize } from './goals.ts';
 
 const exec = promisify(execFile);
 const PR = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)$/;
@@ -223,7 +223,41 @@ async function wakeWaiters(file, wake, notes, errors) {
   }
 }
 
-export async function beat({ file = workFile(), run = command, now = Date.now(), searched = new Map(), wake = undefined } = {}) {
+const CLEAN_WITHIN = 7 * 86_400_000;
+
+// A closed fix whose task has no PR and no other open work, so nothing else will ever clean it up.
+const finished = (doc, prs, now) => doc.entries.filter((fix) => fix.kind === 'fix' && isClosed(fix) && fix.links.task && !fix.cleanup
+  && now - Date.parse(fix.updatedAt) < CLEAN_WITHIN && !fix.links.pr && !prs.some((row) => row.name === fix.links.task)
+  && !doc.entries.some((other) => other.kind === 'fix' && !isClosed(other) && other.links.task === fix.links.task));
+
+async function tidyGoals(file, organizer, notes, decisions, now) {
+  const at = new Date(now).toISOString();
+  const facts = organizer.facts();
+  const routine = [];
+  decisions.push(...updateWork((doc) => {
+    // Routine notes about a goal's fixes belong in its changelog, not in a message to Justin.
+    for (const note of notes.splice(0)) {
+      const goal = goalOf(doc, /^(w\d+)\b/.exec(note)?.[1] ?? '');
+      if (goal) logGoal(goal, note, at); else routine.push(note);
+    }
+    return organize(doc, facts, now);
+  }, file).result);
+  notes.push(...routine);
+  for (const fix of finished(readWork(file), facts.prs, now)) {
+    const outcome = await organizer.clean(fix.links.task);
+    const record = outcome?.removed ? 'removed' : outcome?.kept ? `kept: ${outcome.kept}` : 'nothing to clean';
+    updateWork((doc) => {
+      const entry = doc.entries.find((row) => row.id === fix.id);
+      entry.cleanup = record;
+      const goal = goalOf(doc, fix.id);
+      if (outcome?.removed && goal) logGoal(goal, `cleaned up ${fix.links.task}: ${outcome.removed}`, at);
+    }, file);
+    if (outcome?.removed && !goalOf(readWork(file), fix.id)) notes.push(`${fix.id} ${fix.title}: cleaned up ${fix.links.task}.`);
+    if (outcome?.kept) decisions.push(`${fix.id} ${fix.title} is closed, but ${fix.links.task}'s checkout was kept: ${outcome.kept}.`);
+  }
+}
+
+export async function beat({ file = workFile(), run = command, now = Date.now(), searched = new Map(), wake = undefined, organizer = undefined } = {}) {
   const at = new Date(now).toISOString();
   const errors = [];
   const notes = [];
@@ -232,13 +266,15 @@ export async function beat({ file = workFile(), run = command, now = Date.now(),
   const batchFacts = await checkBatches(readWork(file), { run, errors });
   if (batchFacts.length) notes.push(...updateWork((doc) => apply(doc, batchFacts, at), file).result);
   if (wake) await wakeWaiters(file, wake, notes, errors);
+  const decisions = [];
+  if (organizer) await tidyGoals(file, organizer, notes, decisions, now);
   const friction = frictionDue(readWork(file), now).length ? updateWork((doc) => frictionDue(doc, now), file).result : [];
-  return { notes, errors, friction };
+  return { notes, errors, friction, decisions };
 }
 
 export class WorkHeartbeat {
-  constructor({ send, notify, run = command, file = workFile(), interval = 600_000, wake = undefined, review = undefined }) {
-    Object.assign(this, { send, notify, run, file, interval, wake, review, searched: new Map(), reported: new Set() });
+  constructor({ send, notify, run = command, file = workFile(), interval = 600_000, wake = undefined, review = undefined, organizer = undefined, decide = undefined }) {
+    Object.assign(this, { send, notify, run, file, interval, wake, review, organizer, decide, searched: new Map(), reported: new Set() });
   }
   start() {
     this.timer = setInterval(() => { void this.tick(); }, this.interval);
@@ -254,8 +290,9 @@ export class WorkHeartbeat {
     if (this.closed || this.running) return this.running;
     this.running = (async () => {
       try {
-        const { notes, errors, friction } = await beat({ file: this.file, run: this.run, searched: this.searched, wake: this.wake });
+        const { notes, errors, friction, decisions } = await beat({ file: this.file, run: this.run, searched: this.searched, wake: this.wake, organizer: this.organizer });
         if (notes.length && !this.closed) this.send(notes);
+        if (decisions.length && !this.closed) this.decide?.(decisions);
         if (friction.length && !this.closed) this.review?.(friction);
         for (const error of errors) {
           if (this.reported.has(error) || isConnectivityError(error)) continue;

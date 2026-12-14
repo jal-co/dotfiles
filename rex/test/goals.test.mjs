@@ -4,7 +4,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { test } from 'node:test';
-import { dueWakes, goalSessionFor, handleSibling, liveTask, parseSibling, sendOutcome } from '../src/goals.ts';
+import { dueWakes, goalSessionFor, handleSibling, liveTask, organize, parseSibling, sendOutcome } from '../src/goals.ts';
 import { parseRequest, RequestInbox } from '../src/requests.ts';
 import { beat } from '../src/work-heartbeat.ts';
 import { addWork, changeWork, describeFriction, describeWork, findWork, logFriction, readWork, reviewFriction, unreviewedFriction, updateWork } from '../src/work.ts';
@@ -178,4 +178,105 @@ test('a task whose fix is in an open goal opens in that goal\'s session', (conte
   updateWork((doc) => { changeWork(doc, 'w2', { state: 'dropped' }); changeWork(doc, 'w3', { state: 'dropped' }); changeWork(doc, 'w1', { state: 'done' }); }, file);
   assert.equal(goalSessionFor('slack-identity-api', file), undefined, 'a closed goal no longer gathers tabs');
   assert.equal(goalSessionFor('x', join(file, '..', 'missing', 'work.json')), undefined);
+});
+
+const HOUR = 3_600_000;
+const NOW = Date.parse('2026-12-14T18:00:00Z');
+
+function organizerWorld(context) {
+  const w = world(context);
+  const tasks = [
+    { id: 'a', name: 'slack-approval-api', originCwd: '/coord', state: 'working', branch: 'jal/pltfrm-4479-tool-approval', updatedAt: NOW },
+    { id: 'b', name: 'slack-identity-api', originCwd: '/coord', state: 'done', branch: 'jal/pltfrm-4488-linked-accounts', updatedAt: NOW - 3 * HOUR },
+    { id: 'd', name: 'other-goal', originCwd: '/coord', state: 'working', updatedAt: NOW },
+  ];
+  const prs = [{ name: 'slack-identity-api', url: 'https://github.com/mastra-ai/platform/pull/7082', state: 'OPEN', checkedAt: '2' }, { name: 'slack-identity-api', url: 'https://github.com/mastra-ai/platform/pull/7001', state: 'CLOSED', checkedAt: '3' }];
+  const facts = { tasks, prs, origin: '/coord', alive: () => true, outbox: new Map() };
+  const run = (overrides = {}, now = NOW) => updateWork((doc) => organize(doc, { ...facts, ...overrides }, now), w.file).result;
+  return { ...w, tasks, prs, facts, run };
+}
+
+test('the organizer links PRs and issues, adopts same-issue fixes, drops dead waits and logs each change', (context) => {
+  const o = organizerWorld(context);
+  updateWork((doc) => {
+    addWork(doc, { title: 'Dropped spike', state: 'dropped' });
+    changeWork(doc, 'w3', { dependsOn: ['w7'] });
+    addWork(doc, { title: 'Docs for approvals', issue: 'pltfrm-4488' });
+  }, o.file);
+  assert.deepEqual(o.run(), []);
+  const doc = readWork(o.file);
+  assert.deepEqual(findWork(doc, 'w3').links, { task: 'slack-identity-api', pr: 'https://github.com/mastra-ai/platform/pull/7082', issue: 'PLTFRM-4488' });
+  assert.equal(findWork(doc, 'w2').links.issue, 'PLTFRM-4479');
+  assert.deepEqual(findWork(doc, 'w3').dependsOn, []);
+  assert.deepEqual(findWork(doc, 'w1').members.map((member) => member.id), ['w2', 'w3'], 'issues linked this pass gather same-issue fixes on the next');
+  assert.deepEqual(findWork(doc, 'w1').log.map((row) => row.text), [
+    'linked w2 to PLTFRM-4479 from branch jal/pltfrm-4479-tool-approval',
+    'linked w3 to https://github.com/mastra-ai/platform/pull/7082',
+    'linked w3 to PLTFRM-4488 from branch jal/pltfrm-4488-linked-accounts',
+    'w3 no longer waits on dropped w7',
+  ]);
+  o.run();
+  assert.equal(readWork(o.file).entries.find((row) => row.id === 'w1').log.length, 5, 'only the adoption is new on the next pass');
+  assert.match(findWork(readWork(o.file), 'w1').log.at(-1).text, /^added w8 Docs for approvals: same issue pltfrm-4488$/);
+  assert.deepEqual(findWork(readWork(o.file), 'w1').members.map((member) => member.id), ['w2', 'w3', 'w8']);
+});
+
+test('a gone or long-idle agent with open work is one decision, dismissable, and clears itself when it runs again', (context) => {
+  const o = organizerWorld(context);
+  o.prs.length = 0;
+  const decisions = o.run({ alive: (task) => task.id !== 'a', outbox: new Map([['slack-approval-api', 2]]) });
+  assert.deepEqual(decisions, [
+    'w2 Account linking: slack-approval-api is not running while w2 is open, and 2 follow-ups wait for it; resume it or drop the fix.',
+    'w3 Attribute runs: slack-identity-api has been idle for over two hours with w3 open and no PR; nudge it or close the fix.',
+  ]);
+  assert.deepEqual(o.run({ alive: (task) => task.id !== 'a', outbox: new Map([['slack-approval-api', 2]]) }), [], 'said once');
+  updateWork((doc) => changeWork(doc, 'w3', { dismissFlag: true }), o.file);
+  assert.deepEqual(o.run({ alive: (task) => task.id !== 'a', outbox: new Map([['slack-approval-api', 2]]) }), [], 'a dismissed flag stays dismissed');
+  o.run();
+  const doc = readWork(o.file);
+  assert.equal(findWork(doc, 'w2').flag, undefined);
+  assert.equal(findWork(doc, 'w1').log.at(-1).text, 'w2: slack-approval-api is running again');
+  o.tasks.splice(0, 1, { id: 'a', name: 'slack-approval-api', originCwd: '/coord', stashed: { at: 1 }, stopConfirmed: true });
+  assert.deepEqual(o.run(), [], 'a stashed task is not a decision');
+});
+
+test('a goal whose fixes all landed or were dropped closes itself', (context) => {
+  const o = organizerWorld(context);
+  updateWork((doc) => { changeWork(doc, 'w2', { state: 'done' }); changeWork(doc, 'w3', { state: 'dropped' }); }, o.file);
+  o.run();
+  const goal = findWork(readWork(o.file), 'w1');
+  assert.equal(goal.state, 'done');
+  assert.equal(goal.log.at(-1).text, 'every fix landed or was dropped, so the goal is done');
+});
+
+test('the heartbeat files routine notes in the goal changelog, cleans up closed fixes without a PR, and reports only decisions', async (context) => {
+  const o = organizerWorld(context);
+  o.prs.length = 0;
+  updateWork((doc) => {
+    changeWork(doc, 'w2', { pr: 'https://github.com/mastra-ai/platform/pull/7000' });
+    changeWork(doc, 'w6', { state: 'done' });
+    addWork(doc, { title: 'Spike, closed', task: 'spike', state: 'dropped' });
+    addWork(doc, { title: 'Old closed work', task: 'ancient', state: 'done' });
+    addWork(doc, { title: 'Shared task, still open elsewhere', task: 'shared', state: 'done' });
+    addWork(doc, { title: 'Shared open', task: 'shared' });
+  }, o.file);
+  updateWork((doc) => { findWork(doc, 'w8').updatedAt = '2026-11-01T00:00:00.000Z'; }, o.file);
+  const cleaned = [];
+  const clean = async (name) => { cleaned.push(name); return name === 'loner' ? { removed: 'Stopped. Removed.' } : { kept: 'it has commits that are on no remote' }; };
+  const run = async (command, args) => {
+    if (command === 'gh' && args[1] === 'view') return JSON.stringify({ state: 'MERGED', mergedAt: '2026-12-14T14:33:26Z', mergeCommit: { oid: 'b81c' } });
+    throw new Error(`unexpected ${command}`);
+  };
+  const result = await beat({ file: o.file, run, now: NOW, organizer: { facts: () => o.facts, clean } });
+  assert.deepEqual(result.notes, ['w6 Loose fix: cleaned up loner.']);
+  assert.deepEqual(cleaned.sort(), ['loner', 'spike']);
+  assert.deepEqual(result.decisions, [
+    'w3 Attribute runs: slack-identity-api has been idle for over two hours with w3 open and no PR; nudge it or close the fix.',
+    'w7 Spike, closed is closed, but spike\'s checkout was kept: it has commits that are on no remote.',
+  ]);
+  const doc = readWork(o.file);
+  assert.equal(findWork(doc, 'w1').log[0].text, 'w2 Account linking: PR #7000 merged, marked done.');
+  assert.deepEqual([findWork(doc, 'w6').cleanup, findWork(doc, 'w7').cleanup, findWork(doc, 'w8').cleanup], ['removed', 'kept: it has commits that are on no remote', undefined]);
+  const again = await beat({ file: o.file, run, now: NOW + HOUR, organizer: { facts: () => o.facts, clean } });
+  assert.deepEqual([again.decisions, cleaned.length], [[], 2], 'each closed fix is tried once');
 });
