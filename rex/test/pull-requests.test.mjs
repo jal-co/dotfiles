@@ -3,7 +3,8 @@ import { mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { PullRequestStore, PullRequestWatcher, checksPassed, ciNotRun, feedbackItems, isConnectivityError, outageOf, prIdentity } from '../src/pull-request-watcher.ts';
+import { PullRequestStore, PullRequestWatcher, checksPassed, ciNotRun, feedbackItems, feedbackMessage, isConnectivityError, outageOf, prIdentity } from '../src/pull-request-watcher.ts';
+import { REVIEW_VALIDATION, TASK_RULES } from '../src/goals.ts';
 
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), 'rex-prs-'));
@@ -676,4 +677,26 @@ test('a stacked PR whose tracked base PR merged tells its owner to retarget, onc
   context.mock.timers.tick(300000);
   await watcher.tick();
   assert.equal(sent.length, 1, 'said once');
+});
+
+test('review feedback asks the task to validate each comment before changing code', () => {
+  const row = { url: 'https://github.com/o/r/pull/7' };
+  const review = feedbackMessage(row, { mergeable: 'CONFLICTING', baseRefName: 'main' }, [
+    { key: 'review:1', text: 'coderabbitai reviewed (commented), with inline comments' },
+    { key: 'ci:abc:test', text: 'check test failed on abc' },
+  ]);
+  assert.ok(review.includes(REVIEW_VALIDATION));
+  assert.match(review, /valid, partly valid or not valid/);
+  assert.match(review, /For the conflict, merge origin\/main into your branch and resolve it\./);
+  assert.doesNotMatch(review, /Fix what is valid/);
+  const ciOnly = feedbackMessage(row, {}, [{ key: 'ci:abc:test', text: 'check test failed on abc' }]);
+  assert.doesNotMatch(ciOnly, /partly valid/);
+  assert.match(ciOnly, /Fix what is valid\./);
+});
+
+test('every task agent gets the review validation rule', () => {
+  assert.ok(TASK_RULES.includes(REVIEW_VALIDATION));
+  assert.match(REVIEW_VALIDATION, /before changing any code/);
+  assert.match(REVIEW_VALIDATION, /Reply to a CodeRabbit or Factory thread that is not valid with the evidence and resolve it/);
+  assert.match(REVIEW_VALIDATION, /goes to Justin/);
 });

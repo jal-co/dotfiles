@@ -6,7 +6,7 @@ import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
 import { checkoutForSession, cleanText, processBirth } from './tasks.ts';
-import { STANDING_PERMISSIONS } from './goals.ts';
+import { REVIEW_VALIDATION, STANDING_PERMISSIONS } from './goals.ts';
 import { lockOwnerGone, reclaimLock } from './worktrees.ts';
 
 const execute = promisify(execFile);
@@ -93,7 +93,7 @@ export function feedbackMessage(row, pr, items) {
     ...items.map((item) => `- ${item.text}`),
     ...(items.some((item) => item.key.startsWith('retarget:')) ? [`Retarget it with \`gh pr edit ${number} -R ${repository} --base ${pr.defaultBranch ?? '<default branch>'}\`, merge origin/${pr.defaultBranch ?? '<default branch>'} into your branch and push; CI then runs on it.`] : []),
     ...(items.some((item) => item.key.startsWith('ready:')) ? [`If nothing else above needs a fix, mark it ready for review now with \`gh pr ready ${number} -R ${repository}\`; do not ask first.`] : []),
-    `Read the details with gh: \`gh pr view ${number} -R ${repository} --comments\`, inline review comments with \`gh api repos/${repository}/pulls/${number}/comments\`, and \`gh pr checks ${number} -R ${repository}\`. Fix what is valid${pr.mergeable === 'CONFLICTING' ? `; for the conflict, merge origin/${pr.baseRefName ?? 'the base branch'} into your branch and resolve it` : ''}. ${STANDING_PERMISSIONS} Report briefly when done.`,
+    `Read the details with gh: \`gh pr view ${number} -R ${repository} --comments\`, inline review comments with \`gh api repos/${repository}/pulls/${number}/comments\`, and \`gh pr checks ${number} -R ${repository}\`. ${items.some((item) => /^(review|comment):/.test(item.key)) ? REVIEW_VALIDATION : 'Fix what is valid.'}${pr.mergeable === 'CONFLICTING' ? ` For the conflict, merge origin/${pr.baseRefName ?? 'the base branch'} into your branch and resolve it.` : ''} ${STANDING_PERMISSIONS} Report briefly when done.`,
   ].join('\n');
 }
 
