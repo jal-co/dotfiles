@@ -50,6 +50,7 @@ export default async function rexAgents(pi: ExtensionAPI) {
       const done = await cleanup({ id: row.taskId, checkout: row.checkout, preserve: false }, ctx);
       return done.ok && worktrees.records().some((record) => record.path === row.checkout && record.removed) ? done.text : undefined;
     },
+    deliver: (row, message, ctx) => toTask(row.name, message, ctx),
   });
   // Delivers a message to a task's agent without a model turn, wherever its coordinator runs.
   const toTask = async (name, message, ctx): Promise<'sent' | 'busy' | 'gone'> => {

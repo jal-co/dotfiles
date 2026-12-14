@@ -5,11 +5,17 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmdirSync
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
-import { processBirth } from './tasks.ts';
+import { cleanText, processBirth } from './tasks.ts';
+import { STANDING_PERMISSIONS } from './goals.ts';
 import { lockOwnerGone, reclaimLock } from './worktrees.ts';
 
 const execute = promisify(execFile);
 const fields = 'url,state,mergedAt,headRefName,headRefOid,headRepository';
+const FEEDBACK = 'author,baseRefName,reviews,comments,statusCheckRollup,mergeable';
+const FAILED = ['FAILURE', 'ERROR', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE'];
+// Deploy previews and issue linkbacks are not review feedback.
+const SILENT = /^(?:vercel|linear|changeset-bot|netlify)(?:\[bot\])?$/;
+const firstLine = (value) => cleanText(String(value ?? '').replace(/<!--[\s\S]*?-->|<[^>]*>/g, '').split('\n').map((line) => line.replace(/[*_`#>]|\[!\w+\]/g, '').trim()).find(Boolean) ?? '').slice(0, 200);
 const CONNECTIVITY_ERROR = /error connecting to api\.github\.com|ENOTFOUND|ECONNREFUSED|ECONNRESET|ECONNABORTED|ETIMEDOUT|EAI_AGAIN|EPIPE|\bEOF\b|connection reset|broken pipe|i\/o timeout|TLS handshake timeout|no such host|context deadline exceeded|socket hang up|network/i;
 const RATE_LIMIT = /rate limit|HTTP 429|submitted too quickly|abuse detection/i;
 const RATE_COOLDOWN = 15 * 60_000;
@@ -34,6 +40,36 @@ export function prIdentity(url) {
   const match = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/([1-9]\d*)$/.exec(url);
   assert.ok(match, 'Expected a canonical github.com pull request URL');
   return { repository: match[1], number: Number(match[2]) };
+}
+
+// What a PR's owner should hear about. The PR author's own reviews and comments are Justin's or his agents' replies.
+export function feedbackItems(pr) {
+  const author = pr.author?.login;
+  const items = [];
+  for (const review of pr.reviews ?? []) {
+    if (review.author?.login === author || SILENT.test(review.author?.login ?? '') || !review.id) continue;
+    const said = firstLine(review.body);
+    items.push({ key: `review:${review.id}`, text: `${review.author?.login ?? 'someone'} reviewed (${String(review.state ?? '').toLowerCase().replace('_', ' ')})${said ? `: ${said}` : ', with inline comments'}` });
+  }
+  for (const comment of pr.comments ?? []) {
+    if (comment.author?.login === author || SILENT.test(comment.author?.login ?? '') || !comment.id) continue;
+    items.push({ key: `comment:${comment.id}`, text: `${comment.author?.login ?? 'someone'} commented: ${firstLine(comment.body) || '(no text)'}` });
+  }
+  for (const check of pr.statusCheckRollup ?? []) {
+    const name = check.name ?? check.context;
+    if (name && FAILED.includes(check.conclusion ?? check.state)) items.push({ key: `ci:${pr.headRefOid}:${name}`, text: `check ${name} failed on ${String(pr.headRefOid).slice(0, 7)}` });
+  }
+  if (pr.mergeable === 'CONFLICTING') items.push({ key: `conflict:${pr.headRefOid}`, text: `merge conflict with ${pr.baseRefName ?? 'its base branch'}` });
+  return items;
+}
+
+export function feedbackMessage(row, pr, items) {
+  const { repository, number } = prIdentity(row.url);
+  return [
+    `New feedback on your PR ${row.url}:`,
+    ...items.map((item) => `- ${item.text}`),
+    `Read the details with gh: \`gh pr view ${number} -R ${repository} --comments\`, inline review comments with \`gh api repos/${repository}/pulls/${number}/comments\`, and \`gh pr checks ${number} -R ${repository}\`. Fix what is valid${pr.mergeable === 'CONFLICTING' ? `; for the conflict, merge origin/${pr.baseRefName ?? 'the base branch'} into your branch and resolve it` : ''}. ${STANDING_PERMISSIONS} Report briefly when done.`,
+  ].join('\n');
 }
 
 export class PullRequestStore {
@@ -95,8 +131,8 @@ export class PullRequestStore {
 }
 
 export class PullRequestWatcher {
-  constructor({ store = new PullRequestStore(), origin, tasks, records, send, notify, query = github, interval = 300000, branchOf = () => undefined, autoClean }) {
-    Object.assign(this, { store, origin, tasks, records, send, notify, query, interval, branchOf, autoClean });
+  constructor({ store = new PullRequestStore(), origin, tasks, records, send, notify, query = github, interval = 300000, branchOf = () => undefined, autoClean, deliver }) {
+    Object.assign(this, { store, origin, tasks, records, send, notify, query, interval, branchOf, autoClean, deliver });
     this.controller = new AbortController();
     this.closed = false;
     this.errors = new Set();
@@ -119,7 +155,7 @@ export class PullRequestWatcher {
     let prs;
     if (url) {
       assert.equal(prIdentity(url).repository.toLowerCase(), repo.nameWithOwner.toLowerCase(), 'PR repository differs from task repository');
-      prs = [await this.query(['pr', 'view', url, '--json', fields], checkout.repo, this.controller.signal)];
+      prs = [await this.query(['pr', 'view', url, '--json', `${fields},${FEEDBACK}`], checkout.repo, this.controller.signal)];
     } else {
       prs = await this.query(['pr', 'list', '--repo', repo.nameWithOwner, '--head', task.branch, '--state', 'all', '--limit', '20', '--json', fields], checkout.repo, this.controller.signal);
     }
@@ -138,6 +174,8 @@ export class PullRequestWatcher {
       name: candidate.task.name, checkout: candidate.checkout.path, repositoryPath: candidate.checkout.repo,
       branch: candidate.task.branch, state: pr.state, mergedAt: pr.mergedAt, head: pr.headRefOid,
       checkedAt: new Date().toISOString(), cleanup: previous?.cleanup ?? 'pending' };
+    // Rows saved before feedback routing existed start from a baseline instead of replaying old comments.
+    if (!previous) row.feedback = { seen: [] };
     if (!this.closed) this.store.write(row);
     return row;
   }
@@ -205,7 +243,7 @@ export class PullRequestWatcher {
           for (const row of known.filter((row) => row.state !== 'MERGED' && row.cleanup === 'pending')) {
             const pr = await this.lookup(candidate, row.url, names);
             answered += 1;
-            this.save(candidate, pr);
+            await this.route(this.save(candidate, pr), pr);
           }
         }
         this.errors.delete(candidate.task.id);
@@ -238,6 +276,22 @@ export class PullRequestWatcher {
       this.notify('PR checks resumed: GitHub is reachable again.');
     }
     this.store.writeSweep(this.origin, next);
+  }
+  async route(row, pr) {
+    if (this.closed || !this.deliver || row.state !== 'OPEN' || !Array.isArray(pr.reviews)) return;
+    const items = feedbackItems(pr);
+    const keep = (seen) => this.store.write({ ...row, feedback: { seen } });
+    if (!row.feedback) return keep(items.map((item) => item.key));
+    const fresh = items.filter((item) => !row.feedback.seen.includes(item.key));
+    if (!fresh.length) return;
+    const outcome = await this.deliver(row, feedbackMessage(row, pr, fresh));
+    if (outcome === 'busy' || this.closed) return;
+    keep(items.map((item) => item.key));
+    if (outcome === 'gone') {
+      this.send({ customType: 'rex_pr_feedback', display: true,
+        content: `New feedback on ${row.url} for ${row.name}, but its agent is not running, so nobody acted on it:\n${fresh.map((item) => `- ${item.text}`).join('\n')}\nTell Justin in one line.` },
+      { triggerTurn: true, deliverAs: 'followUp' });
+    }
   }
   async rateReset(cwd) {
     try {

@@ -477,3 +477,74 @@ test('a merged checkout that cleans up by itself is reported as cleaned, and one
     await watcher.close();
   }
 });
+
+test('new reviews, comments, failing checks and conflicts go to the owning task once; the author\'s own replies do not', async (context) => {
+  context.mock.timers.enable({ apis: ['Date'] });
+  const f = fixture();
+  const sent = [];
+  let outcome = 'sent';
+  const watcher = new PullRequestWatcher({ ...f.options, deliver: async (row, message) => { sent.push([row.name, message]); return outcome; } });
+  context.after(() => watcher.close());
+  const sweep = async () => { context.mock.timers.tick(300000); await watcher.tick(); };
+  Object.assign(f.pr, { author: { login: 'justin' }, baseRefName: 'main', reviews: [], comments: [], statusCheckRollup: [], mergeable: 'MERGEABLE' });
+  await watcher.tick();
+  assert.equal(f.store.list('/coordinator')[0].feedback.seen.length, 0);
+  f.pr.reviews = [
+    { id: 'R1', author: { login: 'coderabbitai' }, state: 'CHANGES_REQUESTED', body: '**Actionable comments posted: 3**\n\nDetails' },
+    { id: 'R2', author: { login: 'justin' }, state: 'COMMENTED', body: 'Fixed in abc' },
+  ];
+  f.pr.comments = [{ id: 'C0', author: { login: 'vercel' }, body: '[vc]: #preview' }, { id: 'C1', author: { login: 'teammate' }, body: '<!-- thread -->\n\nCan we rename this?' }];
+  f.pr.statusCheckRollup = [{ name: 'lint', conclusion: 'FAILURE' }, { name: 'test', conclusion: 'SUCCESS' }, { context: 'deploy', state: 'PENDING' }];
+  f.pr.mergeable = 'CONFLICTING';
+  outcome = 'busy';
+  await sweep();
+  assert.equal(sent.length, 1);
+  assert.deepEqual(f.store.list('/coordinator')[0].feedback.seen, [], 'a busy agent hears it on the next sweep');
+  outcome = 'sent';
+  await sweep();
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1][0], 'fixture');
+  assert.equal(sent[1][1], [
+    'New feedback on your PR https://github.com/example/project/pull/12:',
+    '- coderabbitai reviewed (changes requested): Actionable comments posted: 3',
+    '- teammate commented: Can we rename this?',
+    '- check lint failed on abc',
+    '- merge conflict with main',
+  ].join('\n') + sent[1][1].slice(sent[1][1].indexOf('\nRead the details')));
+  assert.match(sent[1][1], /gh api repos\/example\/project\/pulls\/12\/comments/);
+  assert.match(sent[1][1], /merge origin\/main into your branch/);
+  assert.match(sent[1][1], /never force push, rebase or rewrite history/);
+  await sweep();
+  assert.equal(sent.length, 2, 'nothing new, nothing sent');
+  f.pr.comments.push({ id: 'C2', author: { login: 'factory-droid' }, body: 'One more nit' });
+  outcome = 'gone';
+  await sweep();
+  assert.equal(sent.length, 3);
+  assert.match(sent[2][1], /^New feedback on your PR \S+:\n- factory-droid commented: One more nit\nRead/);
+  assert.match(f.messages.at(-1).content, /its agent is not running[\s\S]*factory-droid commented: One more nit/);
+  await sweep();
+  assert.equal(sent.length, 3);
+  assert.ok(f.queries.some((args) => args[1] === 'view' && args.at(-1).includes('reviews,comments,statusCheckRollup,mergeable')));
+});
+
+test('PRs tracked before feedback routing start from a baseline instead of replaying old comments', async (context) => {
+  context.mock.timers.enable({ apis: ['Date'] });
+  const f = fixture();
+  await f.watcher.tick();
+  const row = f.store.list('/coordinator')[0];
+  delete row.feedback;
+  f.store.write(row);
+  const sent = [];
+  const watcher = new PullRequestWatcher({ ...f.options, deliver: async (_row, message) => { sent.push(message); return 'sent'; } });
+  context.after(() => watcher.close());
+  Object.assign(f.pr, { author: { login: 'justin' }, reviews: [{ id: 'OLD', author: { login: 'coderabbitai' }, state: 'COMMENTED', body: 'old' }], comments: [] });
+  context.mock.timers.tick(300000);
+  await watcher.tick();
+  assert.deepEqual([sent, f.store.list('/coordinator')[0].feedback.seen], [[], ['review:OLD']]);
+  f.pr.reviews.push({ id: 'NEW', author: { login: 'coderabbitai' }, state: 'COMMENTED', body: 'new' });
+  context.mock.timers.tick(300000);
+  await watcher.tick();
+  assert.equal(sent.length, 1);
+  assert.match(sent[0], /coderabbitai reviewed \(commented\): new/);
+  assert.doesNotMatch(sent[0], /: old/);
+});
