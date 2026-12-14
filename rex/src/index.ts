@@ -662,7 +662,7 @@ export default async function rexAgents(pi: ExtensionAPI) {
         badges = { at: Date.now(), byName: new Map() };
         try {
           for (const row of pullRequests.entries(ctx.cwd).filter((entry) => entry.state === 'OPEN' && STAGE_TEXT[entry.stage]).sort((a, b) => String(a.checkedAt).localeCompare(String(b.checkedAt)))) {
-            badges.byName.set(row.name, `${STAGE_TEXT[row.stage]} #${row.url.split('/').at(-1)}`);
+            badges.byName.set(row.name, `${STAGE_TEXT[row.stage]} #${row.url.split('/').at(-1)}${row.ci ? `, ${row.ci}` : ''}`);
           }
         } catch (error) { reportModuleError(error); }
       }

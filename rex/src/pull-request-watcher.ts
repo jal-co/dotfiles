@@ -16,7 +16,16 @@ const FAILED = ['FAILURE', 'ERROR', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAI
 const PASSED = ['SUCCESS', 'NEUTRAL', 'SKIPPED'];
 
 // A check run in progress has no conclusion and no state yet, so it does not count as passed.
-export const checksPassed = (pr) => Boolean(pr.statusCheckRollup?.length) && pr.statusCheckRollup.every((check) => PASSED.includes(check.conclusion || check.state));
+// Deploy previews and review bots report checks too, but they test nothing.
+const NOT_CI = /vercel|netlify|preview|deploy|coderabbit/i;
+const ciChecks = (pr) => (pr.statusCheckRollup ?? []).filter((check) => !NOT_CI.test(`${check.name ?? check.context ?? ''} ${check.detailsUrl ?? check.targetUrl ?? ''}`));
+const onDefault = (pr) => Boolean(pr.defaultBranch) && pr.baseRefName === pr.defaultBranch;
+
+// CI often runs only for PRs into the default branch, so a PR stacked on another branch can show nothing but deploy checks.
+export const checksPassed = (pr) => Boolean(pr.statusCheckRollup?.length) && pr.statusCheckRollup.every((check) => PASSED.includes(check.conclusion || check.state))
+  && (ciChecks(pr).length > 0 || onDefault(pr));
+
+export const ciNotRun = (pr) => (pr.state === 'OPEN' && !ciChecks(pr).length && pr.baseRefName && !onDefault(pr) ? `CI not run (stacked on ${pr.baseRefName})` : undefined);
 
 export function stageOf(pr) {
   if (pr.state !== 'OPEN' || ![true, false].includes(pr.isDraft)) return undefined;
@@ -55,7 +64,7 @@ export function prIdentity(url) {
 }
 
 // What a PR's owner should hear about. The PR author's own reviews and comments are Justin's or his agents' replies.
-export function feedbackItems(pr) {
+export function feedbackItems(pr, { mergedBase } = {}) {
   const author = pr.author?.login;
   const items = [];
   for (const review of pr.reviews ?? []) {
@@ -71,6 +80,7 @@ export function feedbackItems(pr) {
     const name = check.name ?? check.context;
     if (name && FAILED.includes(check.conclusion ?? check.state)) items.push({ key: `ci:${pr.headRefOid}:${name}`, text: `check ${name} failed on ${String(pr.headRefOid).slice(0, 7)}` });
   }
+  if (mergedBase) items.push({ key: `retarget:${pr.baseRefName}`, text: `its base ${pr.baseRefName} merged in ${mergedBase.url}, so it should target ${pr.defaultBranch ?? 'the default branch'} now` });
   if (pr.mergeable === 'CONFLICTING') items.push({ key: `conflict:${pr.headRefOid}`, text: `merge conflict with ${pr.baseRefName ?? 'its base branch'}` });
   else if (pr.isDraft && checksPassed(pr)) items.push({ key: `ready:${pr.headRefOid}`, text: `every check passed on ${String(pr.headRefOid).slice(0, 7)} and it is still a draft` });
   return items;
@@ -81,6 +91,7 @@ export function feedbackMessage(row, pr, items) {
   return [
     `New feedback on your PR ${row.url}:`,
     ...items.map((item) => `- ${item.text}`),
+    ...(items.some((item) => item.key.startsWith('retarget:')) ? [`Retarget it with \`gh pr edit ${number} -R ${repository} --base ${pr.defaultBranch ?? '<default branch>'}\`, merge origin/${pr.defaultBranch ?? '<default branch>'} into your branch and push; CI then runs on it.`] : []),
     ...(items.some((item) => item.key.startsWith('ready:')) ? [`If nothing else above needs a fix, mark it ready for review now with \`gh pr ready ${number} -R ${repository}\`; do not ask first.`] : []),
     `Read the details with gh: \`gh pr view ${number} -R ${repository} --comments\`, inline review comments with \`gh api repos/${repository}/pulls/${number}/comments\`, and \`gh pr checks ${number} -R ${repository}\`. Fix what is valid${pr.mergeable === 'CONFLICTING' ? `; for the conflict, merge origin/${pr.baseRefName ?? 'the base branch'} into your branch and resolve it` : ''}. ${STANDING_PERMISSIONS} Report briefly when done.`,
   ].join('\n');
@@ -171,7 +182,7 @@ export class PullRequestWatcher {
   }
   async lookup(candidate, url, names = new Map()) {
     const { task, checkout } = candidate;
-    if (!names.has(checkout.repo)) names.set(checkout.repo, this.query(['repo', 'view', '--json', 'nameWithOwner'], checkout.repo, this.controller.signal));
+    if (!names.has(checkout.repo)) names.set(checkout.repo, this.query(['repo', 'view', '--json', 'nameWithOwner,defaultBranchRef'], checkout.repo, this.controller.signal));
     const repo = await names.get(checkout.repo);
     assert.match(repo.nameWithOwner, /^[\w.-]+\/[\w.-]+$/);
     let prs;
@@ -184,7 +195,7 @@ export class PullRequestWatcher {
     const matching = prs.filter((pr) => pr.headRefName === task.branch && pr.headRepository?.nameWithOwner?.toLowerCase() === repo.nameWithOwner.toLowerCase());
     if (url) assert.equal(matching.length, 1, 'PR does not match the task branch and head repository');
     if (matching.length > 1) throw new Error(`Multiple PRs match ${task.branch}; use rex_pr_track with the intended URL.`);
-    return matching[0];
+    return matching[0] && { ...matching[0], defaultBranch: repo.defaultBranchRef?.name };
   }
   save(candidate, pr) {
     prIdentity(pr.url);
@@ -197,7 +208,8 @@ export class PullRequestWatcher {
       branch: candidate.task.branch, state: pr.state, mergedAt: pr.mergedAt, head: pr.headRefOid,
       checkedAt: new Date().toISOString(), cleanup: previous?.cleanup ?? 'pending',
       // A discovery lookup does not read the review fields, so an open PR keeps its last known stage.
-      stage: stageOf(pr) ?? (pr.state === 'OPEN' ? previous?.stage : undefined) };
+      stage: stageOf(pr) ?? (pr.state === 'OPEN' ? previous?.stage : undefined),
+      ci: Array.isArray(pr.statusCheckRollup) ? ciNotRun(pr) : previous?.ci };
     // Rows saved before feedback routing existed start from a baseline instead of replaying old comments.
     if (!previous) row.feedback = { seen: [] };
     if (!this.closed) this.store.write(row);
@@ -315,7 +327,8 @@ export class PullRequestWatcher {
   }
   async route(row, pr) {
     if (this.closed || !this.deliver || row.state !== 'OPEN' || !Array.isArray(pr.reviews)) return;
-    const items = feedbackItems(pr);
+    const mergedBase = this.store.list(this.origin).find((other) => other.state === 'MERGED' && other.branch === pr.baseRefName && other.url !== row.url);
+    const items = feedbackItems(pr, { mergedBase });
     const merge = row.stage === 'merge' ? `merge:${pr.headRefOid}` : undefined;
     const current = [...items.map((item) => item.key), ...(merge ? [merge] : [])];
     // Rows from before feedback routing start from a baseline; only the ready nudge is not old news.

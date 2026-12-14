@@ -3,7 +3,7 @@ import { mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { PullRequestStore, PullRequestWatcher, isConnectivityError, outageOf, prIdentity } from '../src/pull-request-watcher.ts';
+import { PullRequestStore, PullRequestWatcher, checksPassed, ciNotRun, feedbackItems, isConnectivityError, outageOf, prIdentity } from '../src/pull-request-watcher.ts';
 
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), 'rex-prs-'));
@@ -641,4 +641,39 @@ test('registrations made in parallel queue behind each other instead of failing'
   await assert.rejects(f.watcher.track('task-a', 'https://github.com/other/repo/pull/1'), /PR repository differs/);
   assert.equal((await f.watcher.track('task-b', other.url)).taskId, 'task-b', 'a failed registration does not block the next one');
   assert.equal(f.watcher.tracking, undefined);
+});
+
+test('deploy and review-bot checks alone are not green unless the PR targets the default branch', () => {
+  const vercel = [{ __typename: 'StatusContext', context: 'Vercel – platform-studio', state: 'SUCCESS', targetUrl: 'https://vercel.com/x/y' }, { __typename: 'CheckRun', name: 'Vercel Preview Comments', conclusion: 'SUCCESS', detailsUrl: 'https://vercel.com/github' }, { __typename: 'StatusContext', context: 'CodeRabbit', state: 'SUCCESS' }];
+  const stacked = { state: 'OPEN', isDraft: true, baseRefName: 'jal/pltfrm-4479', defaultBranch: 'main', statusCheckRollup: vercel, headRefOid: 'abc1234' };
+  assert.equal(checksPassed(stacked), false);
+  assert.equal(ciNotRun(stacked), 'CI not run (stacked on jal/pltfrm-4479)');
+  assert.deepEqual(feedbackItems(stacked).map((item) => item.key), [], 'no ready nudge on deploy checks alone');
+  const withCi = { ...stacked, statusCheckRollup: [...vercel, { __typename: 'CheckRun', name: 'test', conclusion: 'SUCCESS' }] };
+  assert.equal(checksPassed(withCi), true);
+  assert.equal(ciNotRun(withCi), undefined);
+  const intoMain = { ...stacked, baseRefName: 'main' };
+  assert.equal(checksPassed(intoMain), true, 'a repository without CI still goes green into its default branch');
+  assert.equal(ciNotRun(intoMain), undefined);
+  assert.equal(checksPassed({ ...stacked, defaultBranch: undefined, baseRefName: 'main' }), false, 'an unknown default branch is not assumed');
+});
+
+test('a stacked PR whose tracked base PR merged tells its owner to retarget, once', async (context) => {
+  context.mock.timers.enable({ apis: ['Date'] });
+  const f = fixture();
+  const sent = [];
+  const watcher = new PullRequestWatcher({ ...f.options, deliver: async (_row, message) => { sent.push(message); return 'sent'; } });
+  context.after(() => watcher.close());
+  watcher.query = async (args) => (args[0] === 'repo' ? { nameWithOwner: 'example/project', defaultBranchRef: { name: 'main' } } : f.options.query(args));
+  Object.assign(f.pr, { author: { login: 'justin' }, baseRefName: 'feat/base', reviews: [], comments: [], mergeable: 'MERGEABLE', isDraft: true, statusCheckRollup: [{ context: 'Vercel – app', state: 'SUCCESS' }] });
+  await watcher.tick();
+  assert.equal(f.store.list('/coordinator')[0].ci, 'CI not run (stacked on feat/base)');
+  f.store.write({ version: 1, origin: '/coordinator', url: 'https://github.com/example/project/pull/11', taskId: 'base', name: 'base-task', checkout: '/base', repositoryPath: '/repository', branch: 'feat/base', state: 'MERGED', mergedAt: 'now', cleanup: 'removed' });
+  context.mock.timers.tick(300000);
+  await watcher.tick();
+  assert.equal(sent.length, 1);
+  assert.match(sent[0], /- its base feat\/base merged in https:\/\/github\.com\/example\/project\/pull\/11, so it should target main now\nRetarget it with `gh pr edit 12 -R example\/project --base main`, merge origin\/main into your branch and push; CI then runs on it\./);
+  context.mock.timers.tick(300000);
+  await watcher.tick();
+  assert.equal(sent.length, 1, 'said once');
 });

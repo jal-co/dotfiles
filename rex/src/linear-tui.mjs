@@ -75,6 +75,7 @@ export function meta(item, now) {
     item.agent.text.replace(/^[^\p{L}\p{N}\s]+\s+/u, '') || issue?.state.name || task?.state || '',
     reason !== item.title ? reason : '',
     pr && !item.id.startsWith('#') ? pullNumber(pr.url) : '',
+    pr?.state === 'OPEN' && pr.ci ? pr.ci : '',
     ago(task?.updatedAt ?? item.remote?.updatedAt ?? pr?.mergedAt ?? issue?.completedAt, now),
   ].filter(Boolean);
 }
