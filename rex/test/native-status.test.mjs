@@ -15,15 +15,15 @@ const { loadExtensions } = await import(pathToFileURL(join(sdk, 'dist/core/exten
 
 async function fixture(context, child = false) {
   const directory = mkdtempSync(join(tmpdir(), 'rex-native-status-'));
-  const keys = ['REX_SESSION', 'PI_SUBAGENT_ID', 'PI_SUBAGENT_SESSION', 'PI_SUBAGENT_SURFACE', 'REX_MODULES_CONFIG', 'HERDR_ENV', 'PI_REX_AGENT'];
+  const keys = ['REX_SESSION', 'PI_SUBAGENT_ID', 'PI_SUBAGENT_SESSION', 'PI_SUBAGENT_SURFACE', 'PI_SUBAGENT_NAME', 'REX_MODULES_CONFIG', 'HERDR_ENV', 'PI_REX_AGENT', 'REX_WORK_FILE'];
   const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
   keys.forEach((key) => delete process.env[key]);
   const config = join(directory, 'modules.json');
   writeFileSync(config, '{"recovery":false,"overview":false}');
-  Object.assign(process.env, { REX_SESSION: 'session:native-status', REX_MODULES_CONFIG: config });
+  Object.assign(process.env, { REX_SESSION: 'session:native-status', REX_MODULES_CONFIG: config, REX_WORK_FILE: join(directory, 'work.json') });
   const sessionFile = join(directory, 'child.jsonl');
   if (child) {
-    Object.assign(process.env, { PI_SUBAGENT_ID: 'fixture', PI_SUBAGENT_SESSION: sessionFile, PI_SUBAGENT_SURFACE: 'session:native-status/block:fixture', PI_REX_AGENT: '1' });
+    Object.assign(process.env, { PI_SUBAGENT_ID: 'fixture', PI_SUBAGENT_NAME: 'slack-identity-api', PI_SUBAGENT_SESSION: sessionFile, PI_SUBAGENT_SURFACE: 'session:native-status/block:fixture', PI_REX_AGENT: '1' });
     writeFileSync(`${sessionFile}.pi-herdr-subagent-policy.json`, JSON.stringify({ generationId: 'generation', policyHash: 'policy' }));
   }
   const handlers = new Map();
@@ -253,4 +253,18 @@ test('a blocked tab says what it waits on: the question header, else the prompt 
   assert.equal(f.last().state, 'working');
   await f.emit('tool_execution_start', { toolCallId: 'q2', toolName: 'ask_user_question', args: {} });
   assert.equal(message(), 'Waiting for user');
+});
+
+test('every task agent gets the ownership rules, and a question Justin cannot answer in one word is logged as friction', async (context) => {
+  const f = await fixture(context, true);
+  await f.emit('session_start');
+  const event = { systemPromptOptions: { sections: {} } };
+  await f.emit('before_agent_start', event);
+  assert.match(event.systemPromptOptions.sections.rex_task, /mark the PR ready for review once every check passes/);
+  assert.match(event.systemPromptOptions.sections.rex_task, /back to In Progress while its PR is unmerged/);
+  assert.match(event.systemPromptOptions.sections.rex_task, /no commit SHAs/);
+  await f.emit('tool_execution_start', { toolCallId: 'q1', toolName: 'ask_user_question', args: { questions: [{ question: 'Should PLTFRM-4488 go back to In Progress until 3c6c68a5aa merges?', options: [{ label: 'Yes' }, { label: 'No' }] }] } });
+  await f.emit('tool_execution_start', { toolCallId: 'q2', toolName: 'ask_user_question', args: { questions: JSON.stringify([{ question: 'Ship the Slack approvals behind a flag? It lets us roll back without a deploy.', options: [{ label: 'Yes (Recommended)' }, { label: 'No' }] }]) } });
+  const { friction } = JSON.parse(readFileSync(process.env.REX_WORK_FILE, 'utf8'));
+  assert.deepEqual(friction.map((row) => [row.kind, row.task, row.text]), [['interrupt', 'slack-identity-api', 'Asked Justin a question that quotes a commit SHA and has no recommendation: Should PLTFRM-4488 go back to In Progress until 3c6c68a5aa merges?']]);
 });

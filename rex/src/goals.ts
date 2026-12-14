@@ -4,7 +4,27 @@ import { addWork, changeWork, findWork, goalOf, isClosed, blockers, readWork, up
 const PR = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/([1-9]\d*)$/;
 const NAME = /^[\w.-]{1,100}$/;
 
-export const STANDING_PERMISSIONS = 'Standing permission for a PR branch whose PR Justin already authorized: push fixes to it, merge its base branch into it (never force push, rebase or rewrite history), and reply to and resolve CodeRabbit and Factory review comments. Replying to human reviewers, merging the PR, requesting reviewers and Linear comments still need Justin: ask him in your session with ask_user_question.';
+export const STANDING_PERMISSIONS = 'Standing permission for a goal Justin asked for or a PR he already authorized: open it as a draft, push fixes, merge its base branch in (never force push, rebase or rewrite history), fix bot and CI findings, reply to and resolve CodeRabbit and Factory review comments, and mark the PR ready for review once every check passes. Never merge: when it is approved, say it is ready. Repository rules that need his review before publishing, such as Mastra UI on localhost, still apply. Replying to human reviewers, merging, deploys, requesting reviewers and Linear comments still need Justin.';
+
+// Every task agent gets this as a system prompt section, whatever its brief says.
+export const TASK_RULES = [
+  'You are a Rex task agent working for Justin. He may log off and lose context, so keep the work moving: what he asked for is not a question of whether you may do it.',
+  STANDING_PERMISSIONS,
+  'Decide bookkeeping with an obvious answer yourself and say what you did: a Linear ticket state that should match its PR (back to In Progress while its PR is unmerged), sequencing, merging the base branch in, rerunning flaky checks.',
+  'Ask Justin with ask_user_question only for architecture or product decisions and the actions above that still need him. Every question must stand alone for someone who has not read this session: what it is and why it matters, in plain words, with no commit SHAs or internal IDs he would have to look up, and your recommendation as the first option marked (Recommended), so one word answers it. A question that fails this is logged as coordination friction.',
+].join('\n');
+
+const SHA = /\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b/i;
+
+// What makes a question to Justin an interruption instead of a decision he can make in one word.
+export function questionProblems(question) {
+  const text = `${question?.question ?? ''} ${question?.context ?? ''}`;
+  const problems = [];
+  if (SHA.test(text)) problems.push('quotes a commit SHA');
+  const options = Array.isArray(question?.options) ? question.options : [];
+  if (!options.some((option) => /\(Recommended\)/i.test(String(option?.label ?? option))) && !/recommend/i.test(text)) problems.push('has no recommendation');
+  return problems;
+}
 
 // Several records can share a name after a relaunch; the newest live one owns it.
 export function liveTask(tasks, origin, name) {

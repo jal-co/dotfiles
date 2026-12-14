@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { readModules } from './module-config.ts';
 import { registerSibling } from './sibling.ts';
+import { questionProblems, TASK_RULES } from './goals.ts';
+import { logFriction, updateWork } from './work.ts';
 import { processBirth, processCommand, writeAgentIdentity } from './tasks.ts';
 
 type Status = 'idle' | 'working' | 'blocked' | 'done' | 'error';
@@ -26,11 +28,25 @@ export default async function rexTask(pi: ExtensionAPI) {
   const questions = new Map<string, string>();
   const prompts: { kind: BlockKind; title: string }[] = [];
   const firstLine = (text: string | undefined) => (text ?? '').split('\n').map((line) => line.trim()).find(Boolean) ?? '';
-  const asked = (args) => {
+  const questionsOf = (args) => {
     let list = args?.questions;
     if (!Array.isArray(list)) { try { list = JSON.parse(String(list)); } catch { list = []; } }
-    const first = Array.isArray(list) ? list[0] : undefined;
+    return Array.isArray(list) ? list : [];
+  };
+  const asked = (args) => {
+    const first = questionsOf(args)[0];
     return firstLine(String(first?.header || first?.question || ''));
+  };
+  const judge = (args) => {
+    if (!process.env.PI_SUBAGENT_ID) return;
+    for (const question of questionsOf(args)) {
+      const problems = questionProblems(question);
+      if (!problems.length) continue;
+      const task = process.env.PI_SUBAGENT_NAME;
+      try {
+        updateWork((doc) => logFriction(doc, { kind: 'interrupt', task, text: `Asked Justin a question that ${problems.join(' and ')}: ${firstLine(String(question.question ?? '')).slice(0, 300)}` }));
+      } catch {}
+    }
   };
   const emit = (state: Status, message: string, kind?: BlockKind) => {
     current = state;
@@ -76,7 +92,10 @@ export default async function rexTask(pi: ExtensionAPI) {
       emit('working', 'Working');
     }),
     pi.on('tool_execution_start', (event) => {
-      if (event.toolName === 'ask_user_question') questions.set(event.toolCallId, asked(event.args));
+      if (event.toolName === 'ask_user_question') {
+        questions.set(event.toolCallId, asked(event.args));
+        judge(event.args);
+      }
       update(event.toolName);
     }),
     pi.on('tool_execution_end', (event) => {
@@ -117,6 +136,11 @@ export default async function rexTask(pi: ExtensionAPI) {
     if (globalThis.rexNativeStatusCleanup === close) globalThis.rexNativeStatusCleanup = undefined;
   };
   globalThis.rexNativeStatusCleanup = close;
-  if (process.env.PI_SUBAGENT_ID) registerSibling(pi, process.env.PI_SUBAGENT_ID);
+  if (process.env.PI_SUBAGENT_ID) {
+    registerSibling(pi, process.env.PI_SUBAGENT_ID);
+    pi.on('before_agent_start', (event) => {
+      if (event.systemPromptOptions?.sections) event.systemPromptOptions.sections.rex_task = TASK_RULES;
+    });
+  }
 }
 
