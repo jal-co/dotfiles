@@ -26,7 +26,7 @@ import { logFriction, updateWork } from './work.ts';
 import { BUSY, flushFollowUps, pendingFollowUps, queueFollowUp } from './outbox.ts';
 import { reviveOwner } from './revive.ts';
 import rexTask from './task.ts';
-import { claimRemoteEvents, finishRemoteEvent, forwardOrSend, linkStatus, loadHosts, remoteEventText, remoteSnapshot, selfName, workerConnected } from './hosts.ts';
+import { claimRemoteEvents, finishRemoteEvent, forwardOrSend, linkStatus, loadHosts, remoteEventText, remoteSnapshot, routineResult, selfName, workerConnected } from './hosts.ts';
 
 export default async function rexAgents(pi: ExtensionAPI) {
   if (process.env.PI_SUBAGENT_ID) return;
@@ -417,7 +417,7 @@ export default async function rexAgents(pi: ExtensionAPI) {
     sendMessage(message, options) {
       worktrees.release(message);
       try { recovery?.message(message); } catch (error) { reportModuleError(error); }
-      deliver(message, options);
+      deliver(routineResult(message) ? { ...message, display: false } : message, options);
     },
     registerTool(tool) {
       const description = tool.name === 'subagent'
@@ -601,7 +601,7 @@ export default async function rexAgents(pi: ExtensionAPI) {
   const deliverRemoteEvents = () => {
     try {
       for (const event of claimRemoteEvents()) {
-        pi.sendMessage({ customType: 'rex_remote_event', display: true, content: `${remoteEventText(event)}${event.repeat ? '\n\n(This may repeat a delivery interrupted by a restart.)' : ''}` }, { triggerTurn: true, deliverAs: 'steer' });
+        pi.sendMessage({ customType: 'rex_remote_event', display: !event.quiet, content: `${remoteEventText(event)}${event.repeat ? '\n\n(This may repeat a delivery interrupted by a restart.)' : ''}` }, { triggerTurn: true, deliverAs: 'steer' });
         finishRemoteEvent(event);
       }
     } catch (error) { reportModuleError(error); }
@@ -632,7 +632,8 @@ export default async function rexAgents(pi: ExtensionAPI) {
           const done = await handleSibling(params, { tasks: new TaskStore().list(), origin: ctx.cwd, deliver: (to, message) => toTask(to, message, ctx), poke: work.poke });
           const from = new TaskStore().list().find((row) => row.id === params.from)?.name ?? params.from;
           if (done.friction) noteFriction('relay', from, `Sibling ${params.kind}${params.to ? ` to ${params.to}` : ''} failed: ${done.text}`);
-          pi.sendMessage({ customType: 'rex_sibling', display: true, content: `Sibling ${params.kind} from task ${from}${params.to ? ` to ${params.to}` : ` on ${params.pr}`}: ${done.text}` }, { deliverAs: 'nextTurn' });
+          // The task already has the answer, and failures are logged as friction; a status read is not news for the coordinator.
+          if (params.kind !== 'status') pi.sendMessage({ customType: 'rex_sibling', display: false, content: `Sibling ${params.kind} from task ${from}${params.to ? ` to ${params.to}` : params.pr ? ` on ${params.pr}` : ''}: ${done.text}` }, { deliverAs: 'nextTurn' });
           return done;
         }
         if (name === 'message') {
@@ -641,28 +642,28 @@ export default async function rexAgents(pi: ExtensionAPI) {
         }
         if (name === 'retain') {
           const row = pullRequests.retain(params.url);
-          pi.sendMessage({ customType: 'rex_linear_request', display: true, content: `Rex Linear: Justin chose to keep ${row.name} (${params.url}) without cleanup.` }, { deliverAs: 'nextTurn' });
+          pi.sendMessage({ customType: 'rex_linear_request', display: false, content: `Rex Linear: Justin chose to keep ${row.name} (${params.url}) without cleanup.` }, { deliverAs: 'nextTurn' });
           return { ok: true, text: `Keeping ${row.name}. No more cleanup prompts for ${params.url}.` };
         }
         if (name === 'stash') {
           const done = await stash(params, ctx);
-          pi.sendMessage({ customType: 'rex_linear_request', display: true, content: `Rex Linear asked to stash ${params.id}: ${done.text}` }, { deliverAs: 'nextTurn' });
+          pi.sendMessage({ customType: 'rex_linear_request', display: false, content: `Rex Linear asked to stash ${params.id}: ${done.text}` }, { deliverAs: 'nextTurn' });
           return done;
         }
         if (name === 'force_cleanup') {
           const done = await forceCleanup(params, ctx);
-          pi.sendMessage({ customType: 'rex_linear_request', display: true, content: `Rex Linear force cleanup (best effort) of ${params.checkout ?? params.id}: ${done.text}` }, { deliverAs: 'nextTurn' });
+          pi.sendMessage({ customType: 'rex_linear_request', display: false, content: `Rex Linear force cleanup (best effort) of ${params.checkout ?? params.id}: ${done.text}` }, { deliverAs: 'nextTurn' });
           return done;
         }
         if (name === 'cleanup') {
           const done = await cleanup(params, ctx);
-          pi.sendMessage({ customType: 'rex_linear_request', display: true, content: `Rex Linear cleaned up ${params.checkout}: ${done.text}` }, { deliverAs: 'nextTurn' });
+          pi.sendMessage({ customType: 'rex_linear_request', display: false, content: `Rex Linear cleaned up ${params.checkout}: ${done.text}` }, { deliverAs: 'nextTurn' });
           return done;
         }
         const result = await callTool(name, params, ctx);
         const text = toolText(result);
         const summary = { subagent: `launched ${params.name} ${params.worktree ? `on ${params.worktree.branch}` : `in ${params.cwd}`}`, subagent_send: `sent a follow-up to ${params.id}`, subagent_stop: `asked to stop ${params.id}`, subagent_resume: `asked to resume ${params.name}` }[name];
-        pi.sendMessage({ customType: 'rex_linear_request', display: true, content: `Rex Linear ${summary}: ${text}` }, { deliverAs: 'nextTurn' });
+        pi.sendMessage({ customType: 'rex_linear_request', display: false, content: `Rex Linear ${summary}: ${text}` }, { deliverAs: 'nextTurn' });
         return { ok: !result.details?.error, outcome: result.details?.outcome, text };
       },
     });

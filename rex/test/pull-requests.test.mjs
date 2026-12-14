@@ -14,7 +14,7 @@ function fixture() {
   const messages = []; const notices = []; const queries = [];
   const pr = { url: 'https://github.com/example/project/pull/12', state: 'OPEN', mergedAt: null, headRefName: task.branch, headRefOid: 'abc', headRepository: { nameWithOwner: 'example/project' } };
   const options = { store, origin: task.originCwd, tasks: () => [task], records: () => records,
-    send: (message) => messages.push(message), notify: (message) => notices.push(message), query: async (args) => {
+    send: (message, how) => messages.push({ ...message, how }), notify: (message) => notices.push(message), query: async (args) => {
       queries.push(args);
       return args[0] === 'repo' ? { nameWithOwner: 'example/project' } : args[1] === 'list' ? [{ ...pr }] : { ...pr };
     } };
@@ -240,7 +240,7 @@ function crowd({ repos = 2, perRepo = 6 } = {}) {
     const pr = { url: `https://github.com/${name}/pull/${number}`, state: states.get(number) ?? 'OPEN', mergedAt: states.get(number) === 'MERGED' ? '2026-11-21T00:00:00Z' : null, headRefName: branch, headRefOid: 'abc', headRepository: { nameWithOwner: name } };
     return args[1] === 'list' ? [pr] : pr;
   };
-  const options = { store, origin: '/coordinator', tasks: () => tasks, records: () => records, send: (message) => messages.push(message), notify: (message) => notices.push(message), query };
+  const options = { store, origin: '/coordinator', tasks: () => tasks, records: () => records, send: (message, how) => messages.push({ ...message, how }), notify: (message) => notices.push(message), query };
   return { root, store, tasks, queries, messages, notices, states, options,
     fail: (error, when = () => true) => { failure = Object.assign(when, { error }); }, heal: () => { failure = undefined; },
     setRateLimit: (value) => { rateLimit = value; },
@@ -466,7 +466,7 @@ test('a renamed checkout is tracked by the branch it is on now', async () => {
 });
 
 test('a merged checkout that cleans up by itself is reported as cleaned, and one that cannot waits for approval', async () => {
-  for (const [cleaned, pattern, cleanup] of [['Removed /checkout.', /cleaned up automatically: Removed \/checkout\./, 'removed'], [undefined, /not cleanup approval/, 'pending']]) {
+  for (const [cleaned, pattern, cleanup] of [['Removed /checkout.', /^#12 \(fixture\) merged: \S+, and its task was cleaned up\.$/, 'removed'], [undefined, /not cleanup approval/, 'pending']]) {
     const f = fixture();
     f.pr.state = 'MERGED'; f.pr.mergedAt = '2026-10-27T00:00:00Z';
     const asked = [];
@@ -474,6 +474,8 @@ test('a merged checkout that cleans up by itself is reported as cleaned, and one
     await watcher.tick();
     assert.deepEqual(asked, [f.pr.url]);
     assert.match(f.messages[0].content, pattern);
+    assert.deepEqual(f.messages[0].how, { triggerTurn: false }, 'a merge notice is shown once, without a model turn');
+    if (cleaned) assert.equal(f.messages[0].details.cleaned, cleaned, 'the cleanup details stay with the message');
     assert.equal(f.store.list('/coordinator')[0].cleanup, cleanup);
     await watcher.close();
   }
@@ -597,7 +599,8 @@ test('a green draft nudges its owner to mark it ready, and an approved green PR 
   assert.equal(f.store.list('/coordinator')[0].stage, 'merge');
   assert.equal(f.messages.length, 1);
   assert.equal(f.messages[0].customType, 'rex_pr_ready');
-  assert.match(f.messages[0].content, /^#12 \(fixture\) is approved, mergeable and every check passed: \S+\nTell Justin exactly one line: "#12 is ready to merge\." Never merge it yourself\.$/);
+  assert.match(f.messages[0].content, /^#12 \(fixture\) is ready to merge: approved, mergeable and every check passed\. \S+$/);
+  assert.deepEqual(f.messages[0].how, { triggerTurn: false }, 'Justin reads it as sent; the coordinator is not woken to repeat it');
   await sweep();
   assert.equal(f.messages.length, 1, 'announced once');
   assert.equal(sent.length, 1, 'the owner is not told about approval');
@@ -616,6 +619,8 @@ test('a merged PR whose cleanup was deferred is cleaned up on a later sweep once
   f.pr.state = 'MERGED'; f.pr.mergedAt = 'now';
   await watcher.tick();
   assert.equal(f.messages.at(-1).customType, 'rex_pr_merged');
+  assert.match(f.messages.at(-1).content, /^#12 \(fixture\) merged: \S+\. Its checkout is cleaned up by itself once it is safe\./);
+  assert.deepEqual(f.messages.at(-1).how, { triggerTurn: false });
   assert.equal(f.store.list('/coordinator')[0].cleanup, 'pending');
   await watcher.tick();
   assert.equal(f.messages.length, 1, 'nothing while it is not safe');

@@ -86,6 +86,9 @@ export function feedbackItems(pr, { mergedBase } = {}) {
   return items;
 }
 
+// Merge and readiness notices are deterministic, so Justin reads them as sent instead of through a model turn.
+const mergedLine = (row) => `#${prIdentity(row.url).number} (${row.name}) merged: ${row.url}`;
+
 export function feedbackMessage(row, pr, items) {
   const { repository, number } = prIdentity(row.url);
   return [
@@ -261,15 +264,15 @@ export class PullRequestWatcher {
         if (cleaned) {
           this.store.write({ ...row, cleanup: 'removed' });
           this.send({ customType: 'rex_pr_merged', display: true,
-            content: `PR merged: ${row.url}\nTask: ${row.name}\nIts checkout was clean, fully in the PR and had no follow-up running, so it was cleaned up automatically: ${cleaned}\nTell Justin in one line that it merged and was cleaned up.`,
-            details: { rexPullRequest: { origin: this.origin, url: row.url } } },
-          { triggerTurn: true, deliverAs: 'steer' });
+            content: `${mergedLine(row)}, and its task was cleaned up.`,
+            details: { rexPullRequest: { origin: this.origin, url: row.url }, cleaned } },
+          { triggerTurn: false });
           continue;
         }
         this.send({ customType: 'rex_pr_merged', display: true,
-          content: `PR merged: ${row.url}\nTask: ${row.name}\nCheckout: ${row.checkout}\nTell Justin in one line that it merged. The cleanup approval waits for him in the command center Inbox; do not ask about cleanup in chat. Merge is not cleanup approval. Do not stop processes or remove anything until he approves.`,
-          details: { rexPullRequest: { origin: this.origin, url: row.url } } },
-        { triggerTurn: true, deliverAs: 'steer' });
+          content: `${mergedLine(row)}. Its checkout is cleaned up by itself once it is safe. Merge is not cleanup approval.`,
+          details: { rexPullRequest: { origin: this.origin, url: row.url }, checkout: row.checkout } },
+        { triggerTurn: false });
       }
     }).catch((error) => { if (!this.closed) this.notify(`PR watcher: ${String(error)}`); }).finally(() => { this.pending = undefined; });
     return this.pending;
@@ -340,8 +343,8 @@ export class PullRequestWatcher {
     if (merge && !seen.includes(merge)) {
       const { number } = prIdentity(row.url);
       this.send({ customType: 'rex_pr_ready', display: true,
-        content: `#${number} (${row.name}) is approved, mergeable and every check passed: ${row.url}\nTell Justin exactly one line: "#${number} is ready to merge." Never merge it yourself.` },
-      { triggerTurn: true, deliverAs: 'followUp' });
+        content: `#${number} (${row.name}) is ready to merge: approved, mergeable and every check passed. ${row.url}` },
+      { triggerTurn: false });
       seen.push(merge);
     }
     const fresh = items.filter((item) => !seen.includes(item.key));

@@ -51,5 +51,9 @@ test('rex_work and its commands load in Pi and only record work', async (context
   assert.equal(await call({ action: 'reviewed', entries: ['f2'] }), 'Closed f2 without a fix.');
   assert.equal(await call({ action: 'friction' }), 'fixing in w3 (task rex-goals-build): Let tasks merge main without asking [f1]');
     assert.equal(readWork().entries.length, 3);
+  // The coordinator's failed call from f13, every optional field sent as an empty placeholder.
+  const receipt = await call({ action: 'add', id: '', all: false, kind: 'fix', goal: '', title: 'Keep routine Rex status out of coordinator chat', note: 'Long context the caller just wrote', friction: 'interrupt', state: 'open', repo: 'dotfiles', issue: '', task: 'auto-perms-fix', pr: '', package: '', downstream: '', steps: [], check: [], uncheck: [], members: [], removeMembers: [], dependsOn: [], removeDependsOn: [], entries: [], dismissFlag: false, version: '', evidence: '', included: [] });
+  assert.equal(receipt, 'Queued w4. Nothing was started, created or published.\nw4 fix [open] Keep routine Rex status out of coordinator chat (repo dotfiles, task auto-perms-fix)');
+  assert.match(await call({ action: 'show', id: 'w4' }), /note: Long context the caller just wrote/);
   assert.deepEqual([...extension.tools.keys()], ['rex_work']);
 });

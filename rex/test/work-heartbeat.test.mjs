@@ -94,6 +94,29 @@ test('merged fix PRs close their fixes, the alpha confirms them and the batch be
   assert.deepEqual((await tick()).notes, [], 'nothing changed, nothing to say');
 });
 
+test('a merge the PR watcher announces is not repeated by the heartbeat, but still marks the fix done', async (context) => {
+  const { tick, file } = world(context);
+  const prs = [
+    { url: 'https://github.com/mastra-ai/mastra/pull/101', state: 'MERGED', cleanup: 'pending' },
+    { url: 'https://github.com/mastra-ai/mastra/pull/102', state: 'MERGED', cleanup: 'retained' },
+  ];
+  const organizer = { facts: () => ({ tasks: [], prs, origin: '/coord', alive: () => true, outbox: new Map() }), clean: async () => undefined };
+  const { notes } = await tick({ organizer });
+  assert.ok(!notes.some((note) => note.includes('#101')), 'the watcher posts its own rex_pr_merged for #101');
+  assert.ok(notes.includes('w2 Sidebar details panel: PR #102 merged, marked done.'), 'a retained PR gets no watcher notice, so the heartbeat says it');
+  assert.equal(findWork(readWork(file), 'w1').state, 'done');
+});
+
+test('a goal still logs a merge the PR watcher announces', async (context) => {
+  const { tick, file } = world(context);
+  updateWork((doc) => { addWork(doc, { kind: 'goal', title: 'Alerts' }); changeWork(doc, 'w1', { goal: 'w4' }); }, file);
+  const prs = [{ url: 'https://github.com/mastra-ai/mastra/pull/101', state: 'MERGED', cleanup: 'pending' }];
+  const organizer = { facts: () => ({ tasks: [], prs, origin: '/coord', alive: () => true, outbox: new Map() }), clean: async () => undefined };
+  const { notes } = await tick({ organizer });
+  assert.ok(!notes.some((note) => note.includes('#101')));
+  assert.ok(JSON.stringify(findWork(readWork(file), 'w4')).includes('PR #101 merged'), 'the merge is in the goal changelog');
+});
+
 test('a member missing from the alpha is named once and keeps the batch blocked', async (context) => {
   const { tick, file, state } = world(context);
   updateWork((doc) => {

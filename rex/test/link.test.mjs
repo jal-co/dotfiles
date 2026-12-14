@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -108,6 +108,20 @@ test('a connected worker forwards results without a turn; a disconnected one del
   forwardOrSend(send, { customType: 'subagent_result', content: 'done again' }, { triggerTurn: true, deliverAs: 'steer' }, { connected: false });
   assert.deepEqual(sent, [['subagent_result', { triggerTurn: false }], ['subagent_result', { triggerTurn: true, deliverAs: 'steer' }]]);
   assert.equal(readdirSync(join(env.REX_LINK_ROOT, 'outbox')).length, 1);
+});
+
+test('a task report that finished cleanly is hidden from chat; failures, crashes and other events stay visible', async (context) => {
+  const env = environment(context);
+  const { forwardOrSend, routineResult } = await import('../src/hosts.ts');
+  assert.equal(routineResult({ customType: 'subagent_result', content: 'Persistent specialist "fix" completed task t1', details: { name: 'fix' } }), true);
+  assert.equal(routineResult({ customType: 'subagent_result', content: 'crashed', details: { error: 'persistent-crash' } }), false);
+  assert.equal(routineResult({ customType: 'subagent_result', content: 'failed', details: { name: 'fix', exitCode: 1 } }), false);
+  assert.equal(routineResult({ customType: 'subagent_result', content: 'failed', details: { name: 'fix', errorMessage: 'provider error' } }), false);
+  assert.equal(routineResult({ customType: 'subagent_result', content: 'cancelled', details: { name: 'fix', error: 'cancelled', cancellation: {} } }), false);
+  assert.equal(routineResult({ customType: 'subagent_ping', content: 'needs help', details: { name: 'fix' } }), false);
+  forwardOrSend(() => {}, { customType: 'subagent_result', content: 'done', display: false }, { triggerTurn: true }, { connected: true });
+  const [file] = readdirSync(join(env.REX_LINK_ROOT, 'outbox'));
+  assert.equal(JSON.parse(readFileSync(join(env.REX_LINK_ROOT, 'outbox', file), 'utf8')).quiet, true, 'the primary keeps it out of chat too');
 });
 
 test('the primary coordinator delivers forwarded events once, names their machine and lists remote tasks', async (context) => {

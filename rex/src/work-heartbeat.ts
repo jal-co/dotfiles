@@ -176,7 +176,7 @@ async function checkBatch(doc, batch, { run, facts, once }) {
   }
 }
 
-function apply(doc, facts, at) {
+function apply(doc, facts, at, announced = new Set(), quiet = new Set()) {
   const notes = [];
   for (const fact of facts) {
     const entry = doc.entries.find((row) => row.id === fact.id);
@@ -198,7 +198,9 @@ function apply(doc, facts, at) {
       delete entry.flag;
       try {
         changeWork(doc, entry.id, { state: 'done' }, at);
-        notes.push(`${entry.id} ${entry.title}: PR #${fact.number} merged${fact.link ? ` (found by ${entry.links.issue})` : ''}, marked done.`);
+        const note = `${entry.id} ${entry.title}: PR #${fact.number} merged${fact.link ? ` (found by ${entry.links.issue})` : ''}, marked done.`;
+        notes.push(note);
+        if (announced.has(fact.pr)) quiet.add(note);
       } catch (error) {
         entry.updatedAt = at;
         notes.push(`${entry.id}: PR #${fact.number} merged, but ${cleanText(error.message).replace(/^.*cannot be done yet: /, '')}`);
@@ -307,7 +309,10 @@ export async function beat({ file = workFile(), run = command, now = Date.now(),
   const errors = [];
   const notes = [];
   const fixFacts = await checkFixes(readWork(file), { run, now, searched, errors });
-  if (fixFacts.length) notes.push(...updateWork((doc) => apply(doc, fixFacts, at), file).result);
+  // The PR watcher posts its own merge notice for PRs it tracks, so those notes go to goal changelogs but not to chat.
+  const announced = new Set((organizer?.facts().prs ?? []).filter((row) => row.notification || row.cleanup === 'pending').map((row) => row.url));
+  const quiet = new Set();
+  if (fixFacts.length) notes.push(...updateWork((doc) => apply(doc, fixFacts, at, announced, quiet), file).result);
   const batchFacts = await checkBatches(readWork(file), { run, errors });
   if (batchFacts.length) notes.push(...updateWork((doc) => apply(doc, batchFacts, at), file).result);
   const decisions = [];
@@ -315,7 +320,7 @@ export async function beat({ file = workFile(), run = command, now = Date.now(),
   if (wake) await wakeBatchOwners(file, wake, organizer?.facts().prs, notes, errors, decisions);
   if (organizer) await tidyGoals(file, organizer, notes, decisions, now);
   const friction = frictionDue(readWork(file), now) && updateWork((doc) => frictionDue(doc, now), file).result;
-  return { notes, errors, friction, decisions };
+  return { notes: notes.filter((note) => !quiet.has(note)), errors, friction, decisions };
 }
 
 export class WorkHeartbeat {

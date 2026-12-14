@@ -24,7 +24,9 @@ export function runWork(params, file?: string) {
     if (entries?.length) linkFriction(current, entry.id, entries);
     return entry;
   }, file);
-  return `${action === 'add' ? 'Queued' : 'Updated'} ${result.id}. Nothing was started, created or published.\n${describeWork(doc, result)}`;
+  // The caller just wrote the note, so the receipt leaves it out; rex_work show has it.
+  const receipt = describeWork(doc, result).split('\n').filter((line) => !line.startsWith('  note: ')).join('\n');
+  return `${action === 'add' ? 'Queued' : 'Updated'} ${result.id}. Nothing was started, created or published.\n${receipt}`;
 }
 
 type Wake = (task: string, message: string, ctx) => Promise<'sent' | 'busy' | 'gone'>;
@@ -42,10 +44,11 @@ export function registerWork(pi: ExtensionAPI, { wake, organizer }: { wake?: Wak
         customType: 'rex_goal_decisions', display: true,
         content: `The goal organizer tidied what it could and needs a decision on:\n${decisions.map((line) => `- ${line}`).join('\n')}\nTell Justin one plain line each, with your recommendation. Routine changes are already in each goal's changelog.`,
       }, { triggerTurn: true, deliverAs: 'followUp' }),
+      // Each note is already one plain line for Justin, so showing it needs no model turn.
       send: (notes) => pi.sendMessage({
         customType: 'rex_work_heartbeat', display: true,
-        content: `Work queue heartbeat, a status notice and not approval:\n${notes.map((note) => `- ${note}`).join('\n')}\nTell Justin in one short line per item. Do not start, publish or clean up anything because of it; resumed tasks already have their instructions.`,
-      }, { triggerTurn: true, deliverAs: 'followUp' }),
+        content: `Work queue, a status notice and not approval:\n${notes.map((note) => `- ${note}`).join('\n')}`,
+      }, { triggerTurn: false }),
       notify: (message) => ctx.ui.notify(message, 'warning'),
       review: (rows) => pi.sendMessage({
         customType: 'rex_friction_review', display: true,
@@ -63,7 +66,7 @@ export function registerWork(pi: ExtensionAPI, { wake, organizer }: { wake?: Wak
       'Use rex_work when Justin asks to queue a fix, put changes in a package bump, leave something out of a batch, or asks what is ready to land. A fix can be just a sentence.',
       'A multi-PR effort is a rex_work goal: add it with kind goal, then add each fix with goal set to its ID, in landing order, with its task and PR links and dependsOn for what must land first. "Add X to <goal>" is add with that goal.',
       'rex_work only records intent. A queued entry never authorizes launching agents, creating or updating Linear issues, commits, pushes, PRs, publication or cleanup; ask for those exactly as before.',
-      'A rex_work_heartbeat message reports what the work queue heartbeat changed or flagged. Tell Justin in one line; it is not approval to start, publish or clean up anything.',
+      'A rex_work_heartbeat message reports what the work queue heartbeat changed or flagged. Justin already sees it, so do not repeat it; it is not approval to start, publish or clean up anything.',
       'Log coordination friction with rex_work action friction as soon as you notice it: relay when you had to carry a message between tasks, stale when recorded state was wrong, interrupt when Justin was asked something that was not a real question. When rex_friction_review lists entries not filed yet, file each pattern yourself as a rex_work fix (or update an open fix that covers it) with entries set to its friction IDs and a task owner, and hand it to that task; do not wait for Justin.',
       'Record a release with rex_work only from evidence you have seen, such as the published changelog or package contents, and confirm each included fix by ID. Never infer inclusion from a version number.',
     ],

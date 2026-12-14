@@ -102,7 +102,7 @@ export async function sendCommand(host, action, params = {}, { root = hostsRoot(
 }
 
 export function writeOutboxEvent(message, { root = outboxRoot(), now = Date.now() } = {}) {
-  const event = { version: 1, id: `${now}-${randomUUID()}`, host: shortHost(), at: now, customType: cleanText(message.customType).slice(0, 80), content: Array.isArray(message.content) ? message.content.map((part) => part.text ?? '').join('\n') : String(message.content ?? '') };
+  const event = { version: 1, id: `${now}-${randomUUID()}`, host: shortHost(), at: now, customType: cleanText(message.customType).slice(0, 80), content: Array.isArray(message.content) ? message.content.map((part) => part.text ?? '').join('\n') : String(message.content ?? ''), quiet: message.display === false };
   writeJson(join(root, `${event.id}.json`), event, 'wx');
   return event;
 }
@@ -131,6 +131,12 @@ export function finishRemoteEvent(event) {
   mkdirSync(target, { recursive: true, mode: 0o700 });
   renameSync(event.file, join(target, `${event.id}.json`));
 }
+
+// A task's report reaches the coordinator, whose reply is what Justin reads; failures and crashes stay visible.
+export const routineResult = (message) => {
+  const details = message.details ?? {};
+  return message.customType === 'subagent_result' && !details.error && !details.errorMessage && !details.exitCode && !details.cancellation;
+};
 
 export function forwardOrSend(send, message, options, { connected = workerConnected(), root = outboxRoot() } = {}) {
   if (!connected) return send(message, options);
