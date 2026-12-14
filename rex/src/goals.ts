@@ -65,6 +65,9 @@ export async function handleSibling(params, { tasks, origin, deliver, file = wor
   return { ok: true, text: `${result.waiting.join(', ')} now ${landed ? 'depended on' : 'wait on'} ${result.target.id} (${params.pr})${landed ? ', which already landed; you are resumed on the next heartbeat' : '. You are resumed automatically when it lands; stop here or continue with other work'}.` };
 }
 
+// Only a full queue or a slow hand-off is worth retrying; anything else, such as an unattached agent, needs a person.
+export const sendOutcome = (error) => (/rejected-busy|still working on it|picked the request up/.test(error) ? 'busy' : 'gone');
+
 const signature = (entry) => [...entry.dependsOn].sort().join(' ');
 
 // Open fixes whose dependencies all landed since their task was last told, grouped by task.

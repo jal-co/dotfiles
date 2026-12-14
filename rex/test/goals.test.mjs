@@ -4,7 +4,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { test } from 'node:test';
-import { dueWakes, handleSibling, liveTask, parseSibling } from '../src/goals.ts';
+import { dueWakes, handleSibling, liveTask, parseSibling, sendOutcome } from '../src/goals.ts';
 import { parseRequest, RequestInbox } from '../src/requests.ts';
 import { beat } from '../src/work-heartbeat.ts';
 import { addWork, changeWork, describeFriction, describeWork, findWork, logFriction, readWork, reviewFriction, unreviewedFriction, updateWork } from '../src/work.ts';
@@ -162,4 +162,10 @@ test('friction is logged, surfaced at most once a day while unreviewed, and clea
   assert.equal(updateWork((doc) => reviewFriction(doc), file).result.length, 1);
   assert.deepEqual((await tick(day + 50 * 3_600_000)).friction, []);
   assert.deepEqual(unreviewedFriction(readWork(file)), []);
+});
+
+test('only a full queue or a slow hand-off is retried; an unattached agent is reported', () => {
+  assert.equal(sendOutcome('Persistent specialist "x" is busy or stopped; task t was rejected-busy. Resend after the pending result.'), 'busy');
+  assert.equal(sendOutcome('x runs under the coordinator in process 1, which did this: No coordinator picked the request up within 60s'), 'busy');
+  assert.equal(sendOutcome('This task is not safely attached. Do not launch a replacement; inspect its retained Rex session.'), 'gone');
 });

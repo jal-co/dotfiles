@@ -316,3 +316,45 @@ test('the PR watcher lock skips live holders, recovers exited ones and never rem
   }
   assert.equal(runs, 2);
 });
+
+test('a follow-up to an agent another live coordinator runs is handed to that coordinator', async (context) => {
+  const fixture = mkdtempSync(join(tmpdir(), 'rex-send-forward-'));
+  const source = join(fixture, 'src');
+  mkdirSync(source);
+  symlinkSync(join(root, 'host'), join(fixture, 'host'));
+  symlinkSync(join(root, 'config'), join(fixture, 'config'));
+  for (const name of readdirSync(join(root, 'src'))) if (!['index.ts', 'recovery.ts'].includes(name)) symlinkSync(join(root, 'src', name), join(source, name));
+  // Copied, not linked: the loader resolves links, and a linked index would import the real recovery module.
+  writeFileSync(join(source, 'index.ts'), readFileSync(join(root, 'src/index.ts')));
+  writeFileSync(join(source, 'recovery.ts'), `export class RexRecovery {
+    constructor(options) { this.originCwd = options.originCwd;}
+    start() {} close() {} receipt() {} attached() { return []; } crashed() {} capture() {}
+    elsewhere(params) { return params.id === 'far' ? { id: 'far', name: 'far-task', owner: { pid: 4242 } } : undefined; }
+  }`);
+  const old = { REX_SESSION: process.env.REX_SESSION, HERDR_ENV: process.env.HERDR_ENV, REX_MODULES_CONFIG: process.env.REX_MODULES_CONFIG, REX_REQUEST_ROOT: process.env.REX_REQUEST_ROOT };
+  Object.assign(process.env, { REX_SESSION: 'session:send-forward', REX_MODULES_CONFIG: join(fixture, 'flags.json'), REX_REQUEST_ROOT: join(fixture, 'requests') });
+  delete process.env.HERDR_ENV;
+  writeFileSync(process.env.REX_MODULES_CONFIG, '{"recovery":true,"overview":false}');
+  const { RequestInbox } = await import(pathToFileURL(join(root, 'src/requests.ts')).href);
+  const handled = [];
+  const owner = new RequestInbox({ origin: fixture, root: process.env.REX_REQUEST_ROOT, run: async (tool, params) => { handled.push([tool, params]); return { ok: params.message === 'merge main', text: params.message === 'merge main' ? 'dispatched' : 'rejected-busy' }; } });
+  const ctx = { cwd: fixture, sessionManager: { getBranch: () => [] }, ui: { setWidget() {}, notify() {}, setStatus() {} } };
+  const loaded = await loadExtensions([join(source, 'index.ts')], fixture);
+  assert.deepEqual(loaded.errors, []);
+  const extension = loaded.extensions[0];
+  context.after(async () => {
+    await extension.handlers.get('session_shutdown').at(-1)({ reason: 'quit' }, ctx);
+    await owner.close();
+    for (const [key, value] of Object.entries(old)) if (value === undefined) delete process.env[key]; else process.env[key] = value;
+  });
+  // The host's own handlers need a model registry this fixture does not have; only the Rex wiring matters here.
+  for (const handler of extension.handlers.get('session_start')) await Promise.resolve().then(() => handler({}, ctx)).catch(() => {});
+  owner.start();
+  const send = extension.tools.get('subagent_send').definition;
+  const sent = await send.execute('send', { id: 'far', message: 'merge main' }, undefined, undefined, ctx);
+  assert.deepEqual(handled, [['subagent_send', { id: 'far', message: 'merge main' }]]);
+  assert.match(sent.content[0].text, /^far-task runs under the coordinator in process 4242, which did this: dispatched$/);
+  assert.equal(sent.details.error, undefined);
+  const busy = await send.execute('send', { id: 'far', message: 'again' }, undefined, undefined, ctx);
+  assert.match(busy.details.error, /rejected-busy/);
+});

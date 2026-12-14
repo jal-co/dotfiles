@@ -19,7 +19,7 @@ import { forwardRequest, RequestInbox, requestRoot } from './requests.ts';
 import { workerIdle } from './hosts.ts';
 import { cleanupTask, forceCleanupTask } from './cleanup.ts';
 import { registerWork } from './work-tool.ts';
-import { handleSibling, liveTask } from './goals.ts';
+import { handleSibling, liveTask, sendOutcome } from './goals.ts';
 import { logFriction, updateWork } from './work.ts';
 import rexTask from './task.ts';
 import { claimRemoteEvents, finishRemoteEvent, forwardOrSend, linkStatus, loadHosts, remoteEventText, remoteSnapshot, selfName, workerConnected } from './hosts.ts';
@@ -61,13 +61,17 @@ export default async function rexAgents(pi: ExtensionAPI) {
   const toTask = async (name, message, ctx): Promise<'sent' | 'busy' | 'gone'> => {
     const task = liveTask(new TaskStore().list(), ctx.cwd, name);
     if (!task || task.stashed || task.completed || recovery?.probe({ ...task }).state === 'crashed') return 'gone';
-    const id = task.logicalId ?? task.id;
+    let text;
     try {
-      if (recovery?.elsewhere({ id })) return (await forwardRequest({ origin: ctx.cwd, action: 'send', params: { id, message } })).ok ? 'sent' : 'busy';
-      return (await callTool('subagent_send', { id, message }, ctx)).details?.error ? 'busy' : 'sent';
-    } catch {
-      return 'busy';
+      const result = await callTool('subagent_send', { id: task.logicalId ?? task.id, message }, ctx);
+      if (!result.details?.error) return 'sent';
+      text = toolText(result);
+    } catch (error) {
+      text = String(error?.message ?? error);
     }
+    if (sendOutcome(text) === 'busy') return 'busy';
+    latestContext?.ui.notify(`Could not reach ${name}: ${text}`, 'warning');
+    return 'gone';
   };
   const work = registerWork(pi, { wake: toTask });
   const noteFriction = (kind, task, text) => {
@@ -416,6 +420,8 @@ export default async function rexAgents(pi: ExtensionAPI) {
           if (tool.name === 'subagent_send') {
             const crashed = recovery?.crashed(params);
             if (crashed) throw crashed;
+            const moved = await forwarded('send', params);
+            if (moved) return { content: [{ type: 'text', text: moved.text }], details: moved.ok ? moved : { ...moved, error: moved.text } };
           }
           if (tool.name === 'subagent_resume' && recovery) {
             const resumed = await recovery.resume(params, capacity());
