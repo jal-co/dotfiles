@@ -90,7 +90,9 @@ export function validateWork(doc) {
   if (doc.friction !== undefined) {
     if (!Array.isArray(doc.friction)) fail('Friction log must be a list.');
     for (const row of doc.friction) {
-      if (!FRICTION.includes(row?.kind) || Number.isNaN(Date.parse(row.at)) || (row.reviewed !== undefined && row.reviewed !== true)) fail('Friction log has an invalid entry.');
+      if (!FRICTION.includes(row?.kind) || Number.isNaN(Date.parse(row.at)) || ![undefined, true].includes(row.reviewed) || ![undefined, true].includes(row.resolved)) fail('Friction log has an invalid entry.');
+      if (row.id !== undefined && !/^f[1-9]\d*$/.test(row.id)) fail('Friction log has an invalid entry ID.');
+      if (row.fix !== undefined && !byId.has(row.fix)) fail(`Friction ${row.id} is linked to unknown work ${cleanText(row.fix)}.`);
       text(row.text, 500, 'Friction');
       if (row.task !== undefined) text(row.task, 100, 'Friction task');
     }
@@ -227,6 +229,7 @@ export function changeWork(doc, id, changes, now = new Date().toISOString()) {
       const open = [...blockers(doc, entry), ...(batch ? entry.steps.flatMap((step, index) => (step.done ? [] : [`step ${index + 1} not done: ${step.text}`])) : [])];
       if (open.length) fail(`${id} cannot be done yet: ${open.join('; ')}.`);
     }
+    if (changes.state === 'done' && entry.state !== 'done') entry.doneAt = now;
     entry.state = changes.state;
     if (isClosed(entry)) delete entry.flag;
   }
@@ -235,31 +238,97 @@ export function changeWork(doc, id, changes, now = new Date().toISOString()) {
 }
 
 // Coordination friction: a task blocked on a relay, stale state, or Justin interrupted for a non-question.
+// An entry stays open until the fix it is linked to is done, so friction is fixed rather than only proposed.
 export function logFriction(doc, { kind, text: what, task }, now = new Date().toISOString()) {
   if (!FRICTION.includes(kind)) fail(`Friction kind must be one of ${FRICTION.join(', ')}.`);
-  const row = { kind, text: text(what, 500, 'Friction'), at: now };
+  numberFriction(doc);
+  const row = { id: `f${doc.frictionNext}`, kind, text: text(what, 500, 'Friction'), at: now };
+  doc.frictionNext += 1;
   if (cleanText(task)) row.task = text(task, 100, 'Friction task');
   doc.friction = [...(doc.friction ?? []), row].slice(-FRICTION_KEPT);
   return row;
 }
 
-export const unreviewedFriction = (doc) => (doc.friction ?? []).filter((row) => !row.reviewed);
+// Entries logged before they had IDs get theirs on the next change.
+function numberFriction(doc) {
+  doc.frictionNext ??= 1;
+  for (const row of doc.friction ?? []) {
+    if (row.id) continue;
+    row.id = `f${doc.frictionNext}`;
+    doc.frictionNext += 1;
+  }
+}
 
-export function reviewFriction(doc) {
-  const rows = unreviewedFriction(doc);
-  for (const row of rows) row.reviewed = true;
+// reviewed is the older way of closing an entry without a fix.
+export const openFriction = (doc) => (doc.friction ?? []).filter((row) => !row.reviewed && !row.resolved);
+
+const frictionRows = (doc, ids) => {
+  numberFriction(doc);
+  if (!ids?.length) fail('Name the friction entries, such as f3.');
+  return ids.map((id) => doc.friction.find((row) => row.id === id) ?? fail(`No friction entry ${cleanText(id)}.`));
+};
+
+export function linkFriction(doc, fixId, ids) {
+  if (findWork(doc, fixId).kind !== 'fix') fail(`${fixId} is not a fix; friction is fixed by a fix.`);
+  const rows = frictionRows(doc, ids);
+  for (const row of rows) row.fix = fixId;
   return rows;
 }
 
-// At most once a day, and only when something new was logged.
+// For an entry that needs no fix, such as a one-off; the digest stops mentioning it.
+export function dismissFriction(doc, ids) {
+  const rows = frictionRows(doc, ids);
+  for (const row of rows) row.resolved = true;
+  return rows;
+}
+
+const doneAt = (fix) => fix.merged?.at ?? fix.doneAt ?? fix.updatedAt;
+
+// One status per pattern: unfiled entries, fixes in progress, fixes that landed (reported once, then closed) and regressions.
+export function frictionStatus(doc) {
+  const unfiled = [];
+  const byFix = new Map();
+  for (const row of openFriction(doc)) {
+    const fix = row.fix && doc.entries.find((entry) => entry.id === row.fix);
+    if (!fix) { unfiled.push(row); continue; }
+    const regression = fix.state === 'done' && Date.parse(row.at) > Date.parse(doneAt(fix));
+    const status = regression ? 'regression' : fix.state === 'done' ? 'fixed' : fix.state === 'dropped' ? 'dropped' : 'fixing';
+    const key = `${fix.id} ${status}`;
+    if (!byFix.has(key)) byFix.set(key, { fix, status, rows: [] });
+    byFix.get(key).rows.push(row);
+  }
+  return { unfiled, patterns: [...byFix.values()] };
+}
+
+// At most once a day while anything is open. Entries whose fix landed are reported once more as fixed, then closed.
 export function frictionDue(doc, now = Date.now()) {
-  const rows = unreviewedFriction(doc);
-  if (!rows.length || now - Date.parse(doc.frictionSurfacedAt ?? 0) < FRICTION_EVERY) return [];
+  if (!openFriction(doc).length || now - Date.parse(doc.frictionSurfacedAt ?? 0) < FRICTION_EVERY) return undefined;
+  numberFriction(doc);
   doc.frictionSurfacedAt = new Date(now).toISOString();
-  return rows;
+  const status = frictionStatus(doc);
+  for (const pattern of status.patterns.filter((row) => row.status === 'fixed')) for (const row of pattern.rows) row.resolved = true;
+  return status;
 }
 
-export const describeFriction = (rows) => rows.map((row) => `${row.at.slice(0, 16).replace('T', ' ')} ${row.kind}${row.task ? ` (${row.task})` : ''}: ${row.text}`).join('\n');
+export const describeFriction = (rows) => rows.map((row) => `${row.id ?? '-'} ${row.at.slice(0, 16).replace('T', ' ')} ${row.kind}${row.task ? ` (${row.task})` : ''}: ${row.text}`).join('\n');
+
+const proof = (fix) => [fix.links.pr, fix.merged?.sha?.slice(0, 7)].filter(Boolean).join(', ');
+
+export function describeFrictionStatus({ unfiled, patterns }) {
+  const lines = [];
+  if (unfiled.length) lines.push(`Not filed yet:\n${describeFriction(unfiled)}`);
+  for (const { fix, status, rows } of patterns) {
+    const ids = rows.map((row) => row.id).join(', ');
+    const owner = fix.links.task ? `task ${fix.links.task}` : 'no owner yet';
+    lines.push({
+      fixing: `fixing in ${fix.id} (${owner}): ${fix.title} [${ids}]`,
+      fixed: `fixed in ${fix.id}${proof(fix) ? ` (${proof(fix)})` : ''}: ${fix.title} [${ids}]`,
+      regression: `regression after ${fix.id} landed: ${fix.title} [${ids}]\n${describeFriction(rows)}`,
+      dropped: `${fix.id} was dropped but its friction is still open: ${fix.title} [${ids}]`,
+    }[status]);
+  }
+  return lines.join('\n');
+}
 
 export function recordRelease(doc, id, { version, evidence, included = [] }, now = new Date().toISOString()) {
   const entry = findWork(doc, id);

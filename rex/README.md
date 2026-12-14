@@ -234,7 +234,9 @@ Flags and kept checkouts reach the coordinator as one `rex_goal_decisions` messa
 
 #### Friction
 
-`rex_work` action `friction` logs coordination friction: `relay` when a message had to be carried between tasks, `stale` when recorded state was wrong, and `interrupt` when Justin was asked something that was not a real question. Failed sibling requests, and wakes or PR feedback with no running agent, log themselves. The newest 200 entries are kept in `work.json`. At most once a day, while anything is unreviewed, the heartbeat asks the coordinator to propose rule or tool fixes as one list. After that, `rex_work` action `reviewed` marks the entries reviewed.
+`rex_work` action `friction` logs coordination friction: `relay` when a message had to be carried between tasks, `stale` when recorded state was wrong, and `interrupt` when Justin was asked something that was not a real question. Failed sibling requests, and wakes or PR feedback with no running agent, log themselves. The newest 200 entries are kept in `work.json`. Every entry gets an ID (`f3`) and stays open until the fix it is linked to is done. `rex_work add` or `update` with `entries: ["f3"]` links entries to that fix, and `rex_work` action `reviewed` with `entries` closes ones that need no fix.
+
+At most once a day, while anything is open, the heartbeat sends the coordinator a status per pattern. Entries not filed yet are listed so the coordinator can file them itself as fixes with an owning task and hand them over. Linked entries show "fixing in wN (task X)". Once their fix is done they show "fixed in wN" with its PR or commit one last time and then close. An entry logged after its linked fix landed shows as a regression and stays open until it is fixed again. `rex_work` action `friction` without a note shows the same status any time. Entries closed with the older `reviewed` flag stay closed.
 
 ### Force cleanup
 

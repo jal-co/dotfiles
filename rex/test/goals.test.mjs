@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { dueWakes, goalSessionFor, handleSibling, liveTask, organize, parseSibling, sendOutcome } from '../src/goals.ts';
 import { parseRequest, RequestInbox } from '../src/requests.ts';
 import { beat } from '../src/work-heartbeat.ts';
-import { addWork, changeWork, describeFriction, describeWork, findWork, logFriction, readWork, reviewFriction, unreviewedFriction, updateWork } from '../src/work.ts';
+import { addWork, changeWork, describeFriction, describeFrictionStatus, describeWork, dismissFriction, findWork, frictionStatus, linkFriction, logFriction, openFriction, readWork, updateWork } from '../src/work.ts';
 
 const agent = join(homedir(), '.pi/agent');
 const version = readFileSync(join(agent, 'install/current-version'), 'utf8').trim();
@@ -119,7 +119,7 @@ test('a landed dependency resumes its waiting task once, retries a busy one and 
   updateWork((doc) => { addWork(doc, { title: 'Core release', state: 'done' }); changeWork(doc, 'w3', { dependsOn: ['w7'] }); }, file);
   outcome = 'gone';
   assert.deepEqual((await tick()).notes, ['w3 no longer wait on anything, but task slack-identity-api is not running, so nobody was resumed.']);
-  assert.deepEqual(unreviewedFriction(readWork(file)).map((row) => [row.kind, row.task, row.text]), [['stale', 'slack-identity-api', 'w3 could resume, but task slack-identity-api was not running']]);
+  assert.deepEqual(openFriction(readWork(file)).map((row) => [row.kind, row.task, row.text]), [['stale', 'slack-identity-api', 'w3 could resume, but task slack-identity-api was not running']]);
   assert.equal(dueWakes(readWork(file)).length, 0);
 });
 
@@ -147,21 +147,47 @@ test('a task agent\'s rex_sibling call travels through the request inbox to the 
   await assert.rejects(tool.execute('call', { kind: 'ask', to: 'other-goal', request: 'x' }), /not in a goal with slack-approval-api/);
 });
 
-test('friction is logged, surfaced at most once a day while unreviewed, and cleared by review', async (context) => {
+test('friction stays open until its linked fix lands, gets one status per pattern a day, and a repeat after the fix is a regression', async (context) => {
   const { file } = world(context);
   const day = Date.parse('2026-12-14T15:00:00Z');
   const tick = (now) => beat({ file, run: async () => { throw new Error('no network'); }, now });
-  assert.deepEqual((await tick(day)).friction, []);
-  updateWork((doc) => logFriction(doc, { kind: 'relay', task: 'slack-identity-api', text: 'Needed slack-approval-api to merge main; only Justin could relay it' }, '2026-12-14T14:00:00.000Z'), file);
+  assert.equal((await tick(day)).friction, undefined);
+  updateWork((doc) => {
+    logFriction(doc, { kind: 'relay', task: 'slack-identity-api', text: 'Needed slack-approval-api to merge main; only Justin could relay it' }, '2026-12-14T14:00:00.000Z');
+    logFriction(doc, { kind: 'interrupt', text: 'Asked Justin to approve a clean merged cleanup' }, '2026-12-14T14:10:00.000Z');
+    logFriction(doc, { kind: 'other', text: 'One-off typo in a brief' }, '2026-12-14T14:20:00.000Z');
+  }, file);
   assert.throws(() => updateWork((doc) => logFriction(doc, { kind: 'mood', text: 'x' }), file), /Friction kind must be one of relay, stale, interrupt, other/);
-  const first = await tick(day);
-  assert.deepEqual(first.friction.map((row) => row.kind), ['relay']);
-  assert.equal(describeFriction(first.friction), '2026-12-14 14:00 relay (slack-identity-api): Needed slack-approval-api to merge main; only Justin could relay it');
-  assert.deepEqual((await tick(day + 3_600_000)).friction, [], 'not again the same day');
-  assert.equal((await tick(day + 25 * 3_600_000)).friction.length, 1, 'still unreviewed the next day');
-  assert.equal(updateWork((doc) => reviewFriction(doc), file).result.length, 1);
-  assert.deepEqual((await tick(day + 50 * 3_600_000)).friction, []);
-  assert.deepEqual(unreviewedFriction(readWork(file)), []);
+  const first = (await tick(day)).friction;
+  assert.deepEqual(first.unfiled.map((row) => row.id), ['f1', 'f2', 'f3']);
+  assert.equal(describeFrictionStatus(first), 'Not filed yet:\nf1 2026-12-14 14:00 relay (slack-identity-api): Needed slack-approval-api to merge main; only Justin could relay it\nf2 2026-12-14 14:10 interrupt: Asked Justin to approve a clean merged cleanup\nf3 2026-12-14 14:20 other: One-off typo in a brief');
+  assert.equal((await tick(day + 3_600_000)).friction, undefined, 'not again the same day');
+  updateWork((doc) => {
+    const fix = addWork(doc, { title: 'Let siblings ask each other', task: 'rex-goals-build', repo: 'dotfiles' });
+    linkFriction(doc, fix.id, ['f1', 'f2']);
+    dismissFriction(doc, ['f3']);
+  }, file);
+  assert.throws(() => updateWork((doc) => linkFriction(doc, 'w1', ['f1']), file), /w1 is not a fix/);
+  assert.throws(() => updateWork((doc) => linkFriction(doc, 'w7', ['f9']), file), /No friction entry f9/);
+  assert.throws(() => updateWork((doc) => dismissFriction(doc, []), file), /Name the friction entries/);
+  assert.equal(describeFrictionStatus((await tick(day + 25 * 3_600_000)).friction), 'fixing in w7 (task rex-goals-build): Let siblings ask each other [f1, f2]');
+  updateWork((doc) => changeWork(doc, 'w7', { state: 'done', pr: 'https://github.com/jal-co/dotfiles/pull/1' }, '2026-12-16T10:00:00.000Z'), file);
+  assert.equal(describeFrictionStatus((await tick(day + 50 * 3_600_000)).friction), 'fixed in w7 (https://github.com/jal-co/dotfiles/pull/1): Let siblings ask each other [f1, f2]');
+  assert.deepEqual(openFriction(readWork(file)), [], 'a landed fix closes its friction after one report');
+  assert.equal((await tick(day + 75 * 3_600_000)).friction, undefined);
+  updateWork((doc) => { const row = logFriction(doc, { kind: 'relay', text: 'Carried a merge request between tasks again' }, '2026-12-17T09:00:00.000Z'); linkFriction(doc, 'w7', [row.id]); }, file);
+  const regression = (await tick(day + 100 * 3_600_000)).friction;
+  assert.match(describeFrictionStatus(regression), /^regression after w7 landed: Let siblings ask each other \[f4\]\nf4 2026-12-17 09:00 relay: Carried a merge request between tasks again$/);
+  assert.equal(openFriction(readWork(file)).length, 1, 'a regression stays open until it is fixed again');
+});
+
+test('entries logged before friction had IDs are numbered on the next change', (context) => {
+  const { file } = world(context);
+  updateWork((doc) => { doc.friction = [{ kind: 'relay', text: 'old', at: '2026-12-14T10:00:00.000Z', reviewed: true }, { kind: 'stale', text: 'older open', at: '2026-12-14T11:00:00.000Z' }]; }, file);
+  const row = updateWork((doc) => logFriction(doc, { kind: 'other', text: 'new' }), file).result;
+  assert.equal(row.id, 'f3');
+  assert.deepEqual(readWork(file).friction.map((entry) => entry.id), ['f1', 'f2', 'f3']);
+  assert.deepEqual(frictionStatus(readWork(file)).unfiled.map((entry) => entry.id), ['f2', 'f3'], 'reviewed entries from before stay closed');
 });
 
 test('only a full queue or a slow hand-off is retried; an unattached agent is reported', () => {

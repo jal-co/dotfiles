@@ -268,7 +268,7 @@ export async function beat({ file = workFile(), run = command, now = Date.now(),
   if (wake) await wakeWaiters(file, wake, notes, errors);
   const decisions = [];
   if (organizer) await tidyGoals(file, organizer, notes, decisions, now);
-  const friction = frictionDue(readWork(file), now).length ? updateWork((doc) => frictionDue(doc, now), file).result : [];
+  const friction = frictionDue(readWork(file), now) && updateWork((doc) => frictionDue(doc, now), file).result;
   return { notes, errors, friction, decisions };
 }
 
@@ -293,7 +293,7 @@ export class WorkHeartbeat {
         const { notes, errors, friction, decisions } = await beat({ file: this.file, run: this.run, searched: this.searched, wake: this.wake, organizer: this.organizer });
         if (notes.length && !this.closed) this.send(notes);
         if (decisions.length && !this.closed) this.decide?.(decisions);
-        if (friction.length && !this.closed) this.review?.(friction);
+        if (friction && !this.closed) this.review?.(friction);
         for (const error of errors) {
           if (this.reported.has(error) || isConnectivityError(error)) continue;
           this.reported.add(error);

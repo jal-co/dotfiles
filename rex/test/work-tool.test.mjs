@@ -43,10 +43,13 @@ test('rex_work and its commands load in Pi and only record work', async (context
   assert.doesNotMatch(notices.at(-1), /^w1 /m);
   await extension.commands.get('rex-work').handler('all', ctx);
   assert.match(notices.at(-1), /^w1 fix \[done\]/m);
-  assert.equal(await call({ action: 'friction' }), 'No unreviewed coordination friction.');
-  assert.match(await call({ action: 'friction', friction: 'interrupt', note: 'Asked Justin whether to merge main, which the rules already allow', task: 'slack-identity-api' }), /^Logged: \S+ \S+ interrupt \(slack-identity-api\): Asked Justin/);
-  assert.match(await call({ action: 'friction' }), /interrupt \(slack-identity-api\)/);
-  assert.equal(await call({ action: 'reviewed' }), 'Marked 1 friction entries reviewed.');
-    assert.equal(readWork().entries.length, 2);
+  assert.equal(await call({ action: 'friction' }), 'No open coordination friction.');
+  assert.match(await call({ action: 'friction', friction: 'interrupt', note: 'Asked Justin whether to merge main, which the rules already allow', task: 'slack-identity-api' }), /^Logged: f1 \S+ \S+ interrupt \(slack-identity-api\): Asked Justin/);
+  await call({ action: 'friction', friction: 'other', note: 'A one-off' });
+  assert.match(await call({ action: 'friction' }), /^Not filed yet:\nf1 .*interrupt \(slack-identity-api\)/);
+  assert.match(await call({ action: 'add', title: 'Let tasks merge main without asking', task: 'rex-goals-build', entries: ['f1'] }), /^Queued w3\./);
+  assert.equal(await call({ action: 'reviewed', entries: ['f2'] }), 'Closed f2 without a fix.');
+  assert.equal(await call({ action: 'friction' }), 'fixing in w3 (task rex-goals-build): Let tasks merge main without asking [f1]');
+    assert.equal(readWork().entries.length, 3);
   assert.deepEqual([...extension.tools.keys()], ['rex_work']);
 });
