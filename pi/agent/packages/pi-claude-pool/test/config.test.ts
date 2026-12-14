@@ -138,3 +138,36 @@ test("readOpSecret surfaces op stderr, timeout and not-found causes", async () =
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("an account whose token cannot be read is skipped while another one works", async () => {
+  const sources = [{ id: "one", tokenEnv: "CLAUDE_POOL_ONE" }, { id: "two", tokenEnv: "CLAUDE_POOL_TWO" }];
+  assert.deepEqual(await resolveAccounts(sources, { CLAUDE_POOL_TWO: "test-token-two" }), [{ id: "two", token: "test-token-two" }]);
+  assert.deepEqual(await resolveAccounts(sources, { CLAUDE_POOL_ONE: "test-token-one", CLAUDE_POOL_TWO: "bad token" }), [{ id: "one", token: "test-token-one" }]);
+  await assert.rejects(resolveAccounts(sources, { CLAUDE_POOL_ONE: " " }), (error: Error) => {
+    assert.match(error.message, /^No Claude subscription token could be read\. Missing or invalid subscription token for one\. Missing or invalid subscription token for two\.$/);
+    return true;
+  });
+  await assert.rejects(resolveAccounts(sources, { CLAUDE_POOL_ONE: "same-token", CLAUDE_POOL_TWO: "same-token" }), /same token/);
+});
+
+test("an empty 1Password read is a failure, so it is read again instead of cached", async () => {
+  const values = ["", "op-test-token"];
+  let calls = 0;
+  const read = createOpReader(async () => values[calls++] ?? "unexpected-extra-read");
+  const sources = [{ id: "one", tokenRef: "op://vault/item/credential" }, { id: "two", tokenEnv: "CLAUDE_POOL_TWO" }];
+  assert.deepEqual(await resolveAccounts(sources, { CLAUDE_POOL_TWO: "test-token-two" }, read), [{ id: "two", token: "test-token-two" }]);
+  assert.deepEqual(await resolveAccounts(sources, { CLAUDE_POOL_TWO: "test-token-two" }, read), [{ id: "one", token: "op-test-token" }, { id: "two", token: "test-token-two" }]);
+  await resolveAccounts(sources, { CLAUDE_POOL_TWO: "test-token-two" }, read);
+  assert.equal(calls, 2, "a good read is still cached");
+});
+
+test("forgetting a rejected reference reads 1Password again, and only that reference", async () => {
+  const reads: string[] = [];
+  const read = createOpReader(async (reference) => { reads.push(reference); return `token-${reads.length}`; });
+  assert.equal(await read("op://vault/one/credential"), "token-1");
+  assert.equal(await read("op://vault/two/credential"), "token-2");
+  read.forget("op://vault/one/credential");
+  assert.equal(await read("op://vault/one/credential"), "token-3");
+  assert.equal(await read("op://vault/two/credential"), "token-2");
+  assert.equal(reads.length, 3);
+});

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { normalizeContext, type AssistantMessage, type AssistantMessageEvent, type Model } from "@earendil-works/pi-ai";
 import { AccountPool } from "../pool.ts";
+import { resolveAccounts } from "../config.ts";
 import type { TurnRecord } from "../turn-log.ts";
 import { accountFailure, SubscriptionRouter, type BridgeStream } from "../router.ts";
 
@@ -166,7 +167,8 @@ test("invalid authentication fails over but model-access and network errors do n
   const source: BridgeStream = async function* () { calls++; yield calls === 1 ? failure("API Error: 401 Unauthorized") : success(); };
   await collect(router.stream(source, model, context, { sessionId: "session" }));
   assert.equal(calls, 2);
-  for (const message of ["HTTP 403 forbidden", "model unavailable", "socket disconnected", "write failed: rate limit"] ) {
+  assert.equal(accountFailure("Failed to authenticate. API Error: 401 OAuth access token is invalid.")?.reason, "auth", "the exact message a rejected token gets from Claude Code");
+  for (const message of ["HTTP 403 forbidden", "model unavailable", "socket disconnected", "write failed: rate limit", "Failed to authenticate. HTTP 403 forbidden"] ) {
     assert.equal(accountFailure(message), undefined);
   }
 });
@@ -244,4 +246,47 @@ test("each completed turn is recorded with its account, usage and whether it con
   await collect(router.stream(source, model, context, { sessionId: "session", reasoning: "medium" }));
   assert.deepEqual(records.map((record) => [record.continuation, record.cacheRead, record.cacheWrite, record.reasoning, record.stopReason]), [[false, 100, 7, "medium", "toolUse"], [true, 100, 7, "medium", "toolUse"]]);
   assert.equal(records[0].account, records[1].account);
+});
+
+test("a session whose account token cannot be read moves to the healthy account before any request", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "pi-claude-router-test-"));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const pool = new AccountPool(join(dir, "state.sqlite"));
+  const sources = [{ id: "one", tokenEnv: "CLAUDE_POOL_ONE" }, { id: "two", tokenEnv: "CLAUDE_POOL_TWO" }];
+  const env: NodeJS.ProcessEnv = { CLAUDE_POOL_ONE: "first-test-token", CLAUDE_POOL_TWO: "second-test-token" };
+  const router = new SubscriptionRouter(pool, () => resolveAccounts(sources, env));
+  const used: string[] = [];
+  const source: BridgeStream = async function* (_model, _context, options) { used.push(options?.env?.CLAUDE_CODE_OAUTH_TOKEN ?? "missing"); yield success(); };
+  await collect(router.stream(source, model, context, { sessionId: "session" }));
+  assert.deepEqual(used, ["first-test-token"], "the session starts on its preferred account");
+  delete env.CLAUDE_POOL_ONE;
+  const events = await collect(router.stream(source, model, context, { sessionId: "session" }));
+  assert.deepEqual(events.map((event) => event.type), ["done"]);
+  assert.deepEqual(used, ["first-test-token", "second-test-token"], "one request, on the other account");
+});
+
+test("when no account is usable the error names each account's problem and nothing is sent", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "pi-claude-router-test-"));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const pool = new AccountPool(join(dir, "state.sqlite"));
+  const sources = [{ id: "one", tokenEnv: "CLAUDE_POOL_ONE" }, { id: "two", tokenEnv: "CLAUDE_POOL_TWO" }];
+  let calls = 0;
+  const source: BridgeStream = async function* () { calls++; yield failure("API Error: 401 Unauthorized"); };
+  const unreadable = await collect(new SubscriptionRouter(pool, () => resolveAccounts(sources, {})).stream(source, model, context, { sessionId: "a" }));
+  assert.equal(calls, 0);
+  assert.match(unreadable[0].type === "error" ? unreadable[0].error.errorMessage ?? "" : "", /No Claude subscription token could be read\. Missing or invalid subscription token for one\. Missing or invalid subscription token for two\./);
+  const rejected = await collect(new SubscriptionRouter(pool, () => resolveAccounts(sources, { CLAUDE_POOL_TWO: "second-test-token" })).stream(source, model, context, { sessionId: "b" }));
+  assert.equal(calls, 1, "the only readable account is tried once");
+  assert.match(rejected[0].type === "error" ? rejected[0].error.errorMessage ?? "" : "", /two: replace expired or rejected token/);
+});
+
+test("only an authentication rejection reports the account so its cached token is read again", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "pi-claude-router-test-"));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const rejected: string[] = [];
+  const router = new SubscriptionRouter(new AccountPool(join(dir, "state.sqlite")), () => accounts, () => {}, (account) => rejected.push(account.id));
+  let calls = 0;
+  const source: BridgeStream = async function* () { calls++; yield calls === 1 ? failure("API Error: 401 Unauthorized") : calls === 2 ? failure() : success(); };
+  await collect(router.stream(source, model, context, { sessionId: "auth" }));
+  assert.deepEqual(rejected, ["one"], "the quota failure on the second account does not count");
 });

@@ -43,9 +43,9 @@ export function readSources(path: string): AccountSource[] {
   return value.accounts;
 }
 
+// One account whose token cannot be read must not stop the others, so each resolves on its own.
 export async function resolveAccounts(sources: AccountSource[], env: NodeJS.ProcessEnv = process.env, readSecret = readOpSecret): Promise<Account[]> {
-  const tokens = new Set<string>();
-  return Promise.all(sources.map(async (source) => {
+  const results = await Promise.allSettled(sources.map(async (source) => {
     let token: string | undefined;
     if (source.tokenRef) {
       try { token = await readSecret(source.tokenRef); }
@@ -65,12 +65,20 @@ export async function resolveAccounts(sources: AccountSource[], env: NodeJS.Proc
       }
     }
     token = token?.trim();
-    if (!token || /\s/.test(token)) throw new PoolConfigError(`Missing or invalid subscription token for ${source.id}.`);
-    if (tokens.has(token)) throw new PoolConfigError("Two accounts reference the same token. Supply a different subscription token for each account.");
-    tokens.add(token);
+    if (!usableToken(token)) throw new PoolConfigError(`Missing or invalid subscription token for ${source.id}.`);
     return { id: source.id, token };
   }));
+  const accounts = results.flatMap((result) => (result.status === "fulfilled" ? [result.value] : []));
+  if (new Set(accounts.map((account) => account.token)).size !== accounts.length) {
+    throw new PoolConfigError("Two accounts reference the same token. Supply a different subscription token for each account.");
+  }
+  if (accounts.length) return accounts;
+  const failures = results.flatMap((result) => (result.status === "rejected" ? [result.reason] : []));
+  const reasons = failures.map((failure) => (failure instanceof PoolConfigError ? failure.message : "Cannot read a subscription token."));
+  throw new PoolConfigError(`No Claude subscription token could be read. ${reasons.join(" ")}`, { cause: failures[0] });
 }
+
+const usableToken = (token: string | undefined): token is string => Boolean(token) && !/\s/.test(token);
 
 const run = promisify(execFile);
 const OP_TIMEOUT_MS = 10_000;
@@ -100,16 +108,23 @@ export async function readOpSecret(reference: string): Promise<string> {
 
 export function createOpReader(read = readOpSecret) {
   const cache = new Map<string, Promise<string>>();
-  return (reference: string): Promise<string> => {
+  return Object.assign((reference: string): Promise<string> => {
     const existing = cache.get(reference);
     if (existing) return existing;
-    const pending = read(reference).catch((error) => {
+    // An empty read is a failure too, so it is retried on the next request instead of cached for the process lifetime.
+    const pending = read(reference).then((value) => {
+      if (!usableToken(value.trim())) throw new Error(`op read returned no usable value for ${reference}`);
+      return value;
+    }).catch((error) => {
       cache.delete(reference);
       throw error;
     });
     cache.set(reference, pending);
     return pending;
-  };
+  }, {
+    // A token the provider rejected is read again next time, so a rotated 1Password item works without /reload.
+    forget: (reference: string) => { cache.delete(reference); },
+  });
 }
 
 const AUTH_ENV = [

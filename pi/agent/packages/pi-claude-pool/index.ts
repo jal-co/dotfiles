@@ -13,10 +13,15 @@ export default function claudePool(pi: ExtensionAPI): void {
   const agentDir = getAgentDir();
   const readSecret = createOpReader();
   const thinkingText = createThinkingText();
+  const configPath = join(agentDir, "claude-pool.json");
   const router = new SubscriptionRouter(
     new AccountPool(join(agentDir, "state", "claude-pool.sqlite")),
-    () => resolveAccounts(readSources(join(agentDir, "claude-pool.json")), process.env, readSecret),
+    () => resolveAccounts(readSources(configPath), process.env, readSecret),
     createTurnRecorder(join(agentDir, "state", "claude-pool-turns.jsonl"), join(agentDir, "state", "claude-bridge-trace")),
+    (account) => {
+      const reference = readSources(configPath).find((source) => source.id === account.id)?.tokenRef;
+      if (reference) readSecret.forget(reference);
+    },
   );
 
   function registerProvider(provider: Provider): void;

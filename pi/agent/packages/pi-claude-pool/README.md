@@ -8,6 +8,7 @@ It composes `pi-claude-bridge@0.10.0`; it does not patch that package, impersona
 
 - New sessions rotate across available accounts. A session stays on its assigned account to preserve caching.
 - A confirmed quota rejection or invalid authentication can retry on another account, once per account per request. Other failures do not trigger account switching.
+- An account whose token cannot be read (missing, empty or unreadable) is left out of that request, so the others keep working. Only when no token can be read does the request fail, naming each account's problem.
 - After any text, thinking or tool event has streamed, failure stops the request instead of replaying it. Claude Code's synthetic error notices are not model output and can still fail over.
 - A tool-result continuation stays on the account owning its parked SDK process. If that process reports a limit before producing new output, the next account receives the conversation including completed tool results.
 - Quota cooldowns use provider reset times. Without a usable reset, the account becomes eligible for another attempt after 60 seconds. An invalid token stays blocked until its value changes.
@@ -53,7 +54,7 @@ Create `<agent-dir>/claude-pool.json`, normally `~/.pi/agent/claude-pool.json`:
 
 Use the existing `claude setup-token` values stored in those fields. The file contains references, not tokens. Vault and item IDs avoid ambiguity when names change.
 
-The extension calls `op read` without a shell, captures stdout in memory, and never forwards its raw error output. Reads time out after ten seconds. Successful reads are cached for the extension's lifetime so tool turns do not repeatedly contact 1Password. Run `/reload` after rotating an item. Reads do not create or modify vault items.
+The extension calls `op read` without a shell, captures stdout in memory, and never forwards its raw error output. Reads time out after ten seconds. Successful reads are cached for the extension's lifetime so tool turns do not repeatedly contact 1Password. A failed or empty read is not cached, so the next request tries again. A token Claude rejects is read again on the next request, so a rotated item is picked up without `/reload`. Reads do not create or modify vault items.
 
 `op` must be on PATH with noninteractive access to the referenced vault. On Justin's Mac the existing `tools/agent-op` wrapper uses the read-only service account from Keychain. On Linux, use the native 1Password CLI with a separately provisioned, narrowly scoped `OP_SERVICE_ACCOUNT_TOKEN`. The Mac wrapper is not portable to Linux. The extension disables biometric unlocking; it does not start a browser login.
 

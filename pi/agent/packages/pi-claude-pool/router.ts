@@ -9,7 +9,8 @@ export type BridgeStream = (model: Model<Api>, context: TranscriptContext, optio
 type Failure = { reason: BlockReason; until: number };
 
 export function accountFailure(message: string, response?: ProviderResponse, now = Date.now()): Failure | undefined {
-  if (response?.status === 401 || /^(?:API Error:\s*401|HTTP\s+401|authentication_error\b|Invalid API key\b|OAuth token (?:has )?expired\b)/i.test(message)) {
+  // Claude Code prefixes a rejected token with "Failed to authenticate." (seen live through claude-agent-sdk 0.3.321).
+  if (response?.status === 401 || /^(?:Failed to authenticate\.\s*)?(?:API Error:\s*401|HTTP\s+401|authentication_error\b|Invalid API key\b|OAuth token (?:has )?expired\b)/i.test(message)) {
     return { reason: "auth", until: Number.MAX_SAFE_INTEGER };
   }
   const headers = response?.headers ?? {};
@@ -44,11 +45,13 @@ export class SubscriptionRouter {
   private readonly pool: AccountPool;
   private readonly accounts: () => Account[] | Promise<Account[]>;
   private readonly record: (record: TurnRecord) => void;
+  private readonly rejected: (account: Account) => void;
 
-  constructor(pool: AccountPool, accounts: () => Account[] | Promise<Account[]>, record: (record: TurnRecord) => void = () => {}) {
+  constructor(pool: AccountPool, accounts: () => Account[] | Promise<Account[]>, record: (record: TurnRecord) => void = () => {}, rejected: (account: Account) => void = () => {}) {
     this.pool = pool;
     this.accounts = accounts;
     this.record = record;
+    this.rejected = rejected;
   }
 
   release(sessionId: string): void {
@@ -133,6 +136,7 @@ export class SubscriptionRouter {
         const aborted = failure.reason === "aborted" || Boolean(options.signal?.aborted);
         const classification = aborted ? undefined : accountFailure(failure.error.errorMessage ?? "", response);
         if (classification) this.pool.block(account, classification.reason, classification.until);
+        if (classification?.reason === "auth") this.rejected(account);
         const hasContent = emitted || failure.error.content.some((block) => block.type !== "text");
         if (aborted || hasContent || !classification) {
           const message = aborted ? "Operation aborted" : hasContent
