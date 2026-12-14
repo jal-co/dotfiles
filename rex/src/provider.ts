@@ -70,9 +70,12 @@ export class RexSurfaceProvider {
   }
 
   createSurface({ name, cwd, repo = this.repository(cwd) }) {
+    // A task in a goal opens in the goal's session, which spans repositories; any other task in its repository's.
+    const goal = this.goalFor?.(name);
+    const key = goal?.key ?? repo;
     const directory = join(this.root, 'repositories');
     mkdirSync(directory, { recursive: true, mode: 0o700 });
-    const file = join(directory, `${createHash('sha256').update(repo).digest('hex')}.json`);
+    const file = join(directory, `${createHash('sha256').update(key).digest('hex')}.json`);
     const lock = `${file}.lock`;
     try {
       mkdirSync(lock, { mode: 0o700 });
@@ -84,7 +87,7 @@ export class RexSurfaceProvider {
     try {
       writeFileSync(owner, JSON.stringify({ pid: process.pid, session: process.env.REX_SESSION }), { mode: 0o600 });
       const saved = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : undefined;
-      if (saved !== undefined && (saved?.repo !== repo || !/^session:[a-zA-Z0-9-]+$/.test(saved?.session))) {
+      if (saved !== undefined && (saved?.repo !== key || !/^session:[a-zA-Z0-9-]+$/.test(saved?.session))) {
         throw new Error(`Invalid Rex repository session record: ${file}`);
       }
       const live = this.json(['ls', '--json']).sessions;
@@ -94,11 +97,11 @@ export class RexSurfaceProvider {
         const created = this.json(['window', 'new', '-s', session, name, '-c', cwd, '--focus=false', '--json']);
         block = created.block_ids?.[0];
       } else {
-        const created = this.json(['new', basename(repo), '-c', cwd, '--window', name, '--json']);
+        const created = this.json(['new', goal?.label ?? basename(repo), '-c', cwd, '--window', name, '--json']);
         session = created.session_id;
         block = created.initial_windows?.[0]?.block_ids?.[0];
         const temp = `${file}.${randomUUID()}.tmp`;
-        writeFileSync(temp, `${JSON.stringify({ repo, session })}\n`, { mode: 0o600 });
+        writeFileSync(temp, `${JSON.stringify({ repo: key, session })}\n`, { mode: 0o600 });
         renameSync(temp, file);
       }
       this.sessions.add(session);

@@ -4,7 +4,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { test } from 'node:test';
-import { dueWakes, handleSibling, liveTask, parseSibling, sendOutcome } from '../src/goals.ts';
+import { dueWakes, goalSessionFor, handleSibling, liveTask, parseSibling, sendOutcome } from '../src/goals.ts';
 import { parseRequest, RequestInbox } from '../src/requests.ts';
 import { beat } from '../src/work-heartbeat.ts';
 import { addWork, changeWork, describeFriction, describeWork, findWork, logFriction, readWork, reviewFriction, unreviewedFriction, updateWork } from '../src/work.ts';
@@ -168,4 +168,14 @@ test('only a full queue or a slow hand-off is retried; an unattached agent is re
   assert.equal(sendOutcome('Persistent specialist "x" is busy or stopped; task t was rejected-busy. Resend after the pending result.'), 'busy');
   assert.equal(sendOutcome('x runs under the coordinator in process 1, which did this: No coordinator picked the request up within 60s'), 'busy');
   assert.equal(sendOutcome('This task is not safely attached. Do not launch a replacement; inspect its retained Rex session.'), 'gone');
+});
+
+test('a task whose fix is in an open goal opens in that goal\'s session', (context) => {
+  const { file } = world(context);
+  assert.deepEqual(goalSessionFor('slack-identity-api', file), { key: 'goal:w1', label: 'slack-approvals' });
+  assert.equal(goalSessionFor('loner', file), undefined);
+  assert.equal(goalSessionFor('nobody', file), undefined);
+  updateWork((doc) => { changeWork(doc, 'w2', { state: 'dropped' }); changeWork(doc, 'w3', { state: 'dropped' }); changeWork(doc, 'w1', { state: 'done' }); }, file);
+  assert.equal(goalSessionFor('slack-identity-api', file), undefined, 'a closed goal no longer gathers tabs');
+  assert.equal(goalSessionFor('x', join(file, '..', 'missing', 'work.json')), undefined);
 });

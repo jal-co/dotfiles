@@ -1,6 +1,17 @@
 import { cleanText } from './tasks.ts';
 import { addWork, changeWork, findWork, goalOf, isClosed, blockers, readWork, updateWork, workFile } from './work.ts';
 
+// The Rex session a task's tab belongs in when its fix is in an open goal: one per goal, across repositories.
+export function goalSessionFor(name, file = workFile()) {
+  let doc;
+  try { doc = readWork(file); } catch { return undefined; }
+  const fix = doc.entries.find((entry) => entry.kind === 'fix' && entry.state !== 'dropped' && entry.links.task === name && goalOf(doc, entry.id) && !isClosed(goalOf(doc, entry.id)));
+  if (!fix) return undefined;
+  const goal = goalOf(doc, fix.id);
+  const words = cleanText(goal.title).toLowerCase().match(/[a-z0-9]+/g) ?? [];
+  return { key: `goal:${goal.id}`, label: words.slice(0, 3).join('-') || goal.id };
+}
+
 const PR = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/([1-9]\d*)$/;
 const NAME = /^[\w.-]{1,100}$/;
 

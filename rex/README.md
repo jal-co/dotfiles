@@ -75,7 +75,7 @@ Run `/reload` in the coordinator to load package changes. Pi re-reads TypeScript
 
 ## Tasks and worktrees
 
-An approved implementation request authorizes one persistent task agent without another dispatch-permission question. Rex uses one session per repository, named after the repository. Each task opens a background tab with its own Pi conversation and, except for the existing dotfiles and local-only repository exceptions, an isolated worktree. Task names belong on tabs, not the shared session.
+An approved implementation request authorizes one persistent task agent without another dispatch-permission question. Rex uses one session per repository, named after the repository. A task whose fix is in an open [goal](#goals-and-sibling-tasks) instead opens in one session per goal, named after its first three title words, across repositories. The lookup is by task name, so the fix needs its `task` link before the launch or resume. A tab that is already running stays where it is, because its recorded surface, its agent's `REX_SESSION` and recovery all name the old session. Each task opens a background tab with its own Pi conversation and, except for the existing dotfiles and local-only repository exceptions, an isolated worktree. Task names belong on tabs, not the shared session.
 
 The persistent-completion fix is built into the fork's child handler. Repeated `subagent_done`, completion after automatic settlement, and completion after reload keep persistent agents alive. Only an explicit stop shuts them down. Ordinary agents still exit normally. Startup no longer modifies the installed Herdr host.
 

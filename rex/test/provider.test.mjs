@@ -260,3 +260,14 @@ test('closing a task tab resolves its current window from the terminal and toler
   assert.throws(() => provider.closeSurface(id), /Block not found/);
   assert.throws(() => provider.closeTab('session:other/block:x'), /not owned/);
 });
+
+test('tasks in a goal share one session named after the goal, across repositories', () => {
+  const { provider, calls } = fixture();
+  provider.goalFor = (name) => (name.startsWith('slack-') ? { key: 'goal:w28', label: 'slack-tool-approvals' } : undefined);
+  provider.createSurface({ name: 'slack-approval-api', cwd: '/tmp/mastra', repo: '/tmp/mastra' });
+  assert.deepEqual(calls.at(-1), ['new', 'slack-tool-approvals', '-c', '/tmp/mastra', '--window', 'slack-approval-api', '--json']);
+  provider.createSurface({ name: 'slack-identity-api', cwd: '/tmp/platform', repo: '/tmp/platform' });
+  assert.deepEqual(calls.at(-1), ['window', 'new', '-s', session, 'slack-identity-api', '-c', '/tmp/platform', '--focus=false', '--json']);
+  provider.createSurface({ name: 'loose-fix', cwd: '/tmp/platform', repo: '/tmp/platform' });
+  assert.deepEqual(calls.at(-1), ['new', 'platform', '-c', '/tmp/platform', '--window', 'loose-fix', '--json'], 'a task outside a goal keeps its repository session');
+});

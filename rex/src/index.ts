@@ -20,7 +20,7 @@ import { forwardRequest, RequestInbox, requestRoot } from './requests.ts';
 import { workerIdle } from './hosts.ts';
 import { cleanupTask, forceCleanupTask } from './cleanup.ts';
 import { registerWork } from './work-tool.ts';
-import { handleSibling, liveTask, sendOutcome } from './goals.ts';
+import { goalSessionFor, handleSibling, liveTask, sendOutcome } from './goals.ts';
 import { logFriction, updateWork } from './work.ts';
 import { BUSY, flushFollowUps, queueFollowUp } from './outbox.ts';
 import rexTask from './task.ts';
@@ -264,6 +264,7 @@ export default async function rexAgents(pi: ExtensionAPI) {
   Object.setPrototypeOf(provider, RexSurfaceProvider.prototype);
   provider.root ??= join(homedir(), '.rex');
   provider.repository ??= repositoryFor;
+  provider.goalFor = (name) => goalSessionFor(name);
   Object.setPrototypeOf(worktrees, RexWorktrees.prototype);
   worktrees.lockWait ??= 120_000;
   worktrees.birth ??= processBirth;
