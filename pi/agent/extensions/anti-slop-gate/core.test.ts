@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -52,6 +52,39 @@ test("evaluateGate blocks committed slop and passes clean code", async () => {
 
 	const clean = makeRepo("clean.ts", "export const answer: number = 42;\n");
 	assert.equal(await evaluateGate(realExec, clean, "gh pr create --fill"), undefined);
+});
+
+test("merging the base in only checks lines the branch wrote, even before the merge is committed", async () => {
+	const root = mkdtempSync(join(tmpdir(), "anti-slop-merge-"));
+	const origin = join(root, "origin.git");
+	const main = join(root, "main");
+	const branch = join(root, "branch");
+	const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, "-c", "user.email=t@t", "-c", "user.name=t", ...args], { stdio: "pipe" });
+	execFileSync("git", ["init", "-q", "--bare", "-b", "main", origin]);
+	execFileSync("git", ["clone", "-q", origin, main], { stdio: "pipe" });
+	writeFileSync(join(main, "shared.ts"), "export const a = 1;\n\n\n\nexport const b = 2;\n");
+	git(main, "add", ".");
+	git(main, "commit", "-q", "-m", "base");
+	git(main, "push", "-q", "origin", "main");
+	execFileSync("git", ["clone", "-q", origin, branch], { stdio: "pipe" });
+	git(branch, "checkout", "-q", "-b", "task");
+	writeFileSync(join(branch, "shared.ts"), "export const a = 10;\n\n\n\nexport const b = 2;\n");
+	git(branch, "commit", "-q", "-am", "branch change");
+	writeFileSync(join(main, "shared.ts"), "export const a = 1;\n\n\n\nexport const b = 2;\nexport function f(input: unknown): unknown {\n\treturn input as any as string;\n}\n");
+	git(main, "commit", "-q", "-am", "main's own slop");
+	git(main, "push", "-q", "origin", "main");
+	git(branch, "fetch", "-q", "origin");
+	git(branch, "merge", "-q", "--no-commit", "origin/main");
+
+	assert.equal(await evaluateGate(realExec, branch, "git commit --no-edit && git push"), undefined);
+	git(branch, "commit", "-q", "--no-edit");
+	assert.equal(await evaluateGate(realExec, branch, "git push"), undefined);
+
+	appendFileSync(join(branch, "shared.ts"), "export function g(input: unknown): unknown {\n\treturn input as any as number;\n}\n");
+	git(branch, "commit", "-q", "-am", "branch slop");
+	const reason = await evaluateGate(realExec, branch, "git push");
+	assert.ok(reason?.includes("shared.ts:9"), reason);
+	assert.ok(!reason?.includes("shared.ts:7"), reason);
 });
 
 test("evaluateGate stays out of the way", async () => {

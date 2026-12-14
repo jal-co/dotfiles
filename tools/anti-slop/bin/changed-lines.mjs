@@ -15,7 +15,9 @@ const changedFor = (file) => {
   if (!root) return null;
   if (!cache.has(root)) {
     const candidates = [process.env.ANTI_SLOP_BASE, "origin/HEAD", "origin/main", "origin/master"].filter(Boolean);
-    const base = candidates.map((ref) => tryGit(root, ["merge-base", "HEAD", ref])).find(Boolean) ?? "HEAD";
+    // Mid-merge, the working tree already holds the base's new code; MERGE_HEAD moves the merge-base past it.
+    const heads = tryGit(root, ["rev-parse", "-q", "--verify", "MERGE_HEAD"]) ? ["HEAD", "MERGE_HEAD"] : ["HEAD"];
+    const base = candidates.map((ref) => tryGit(root, ["merge-base", ref, ...heads])).find(Boolean) ?? "HEAD";
     const untracked = new Set(git(root, ["ls-files", "--others", "--exclude-standard"]).split("\n").filter(Boolean).map((f) => resolve(root, f)));
     const ranges = new Map();
     let current = null;
