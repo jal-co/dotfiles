@@ -85,6 +85,12 @@ export function writeAgentIdentity(value) {
   } finally { unlinkSync(temporary); }
 }
 
+// A resumed session carries no worktree binding of its own; the checkout it runs in is the one it belongs to.
+export const checkoutForSession = (records, sessionFile) => {
+  const cwd = sessionCwd(sessionFile);
+  return cwd ? records.find((record) => !record.removed && record.path === cwd) : undefined;
+};
+
 export function sessionCwd(file) {
   let descriptor;
   try {

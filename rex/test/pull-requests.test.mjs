@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync } from 'node:fs';
+import { mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -547,4 +547,22 @@ test('PRs tracked before feedback routing start from a baseline instead of repla
   assert.equal(sent.length, 1);
   assert.match(sent[0], /coderabbitai reviewed \(commented\): new/);
   assert.doesNotMatch(sent[0], /: old/);
+});
+
+test('a resumed task without its own worktree binding takes over its checkout\'s PR from the stopped record', async (context) => {
+  const f = fixture();
+  const dir = mkdtempSync(join(tmpdir(), 'rex-resumed-'));
+  const sessionFile = join(dir, 'resumed.jsonl');
+  writeFileSync(sessionFile, `${JSON.stringify({ type: 'session', cwd: '/checkout' })}\n`);
+  const stopped = { ...f.task, stopConfirmed: true, updatedAt: 1 };
+  const resumed = { id: 'task-b', logicalId: 'task-b', name: 'fixture', originCwd: '/coordinator', sessionFile, updatedAt: 2 };
+  const watcher = new PullRequestWatcher({ ...f.options, tasks: () => [resumed, stopped] });
+  context.after(() => watcher.close());
+  await f.watcher.track('task-a', f.pr.url);
+  assert.equal(f.store.list('/coordinator')[0].taskId, 'task-a');
+  await f.watcher.close();
+  assert.deepEqual(watcher.candidates().map(({ task }) => [task.id, task.branch]), [['task-b', 'feat/test']]);
+  const row = await watcher.track('task-b', f.pr.url);
+  assert.deepEqual([row.taskId, row.checkout, row.branch], ['task-b', '/checkout', 'feat/test']);
+  assert.deepEqual(new PullRequestWatcher({ ...f.options, tasks: () => [stopped, resumed] }).candidates().map(({ task }) => task.id), ['task-b'], 'order does not matter');
 });

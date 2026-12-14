@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmdirSync
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
-import { cleanText, processBirth } from './tasks.ts';
+import { checkoutForSession, cleanText, processBirth } from './tasks.ts';
 import { STANDING_PERMISSIONS } from './goals.ts';
 import { lockOwnerGone, reclaimLock } from './worktrees.ts';
 
@@ -140,10 +140,18 @@ export class PullRequestWatcher {
   candidates() {
     const records = this.records();
     const unique = new Map();
-    for (const task of this.tasks().filter((row) => row.originCwd === this.origin && row.worktree && row.branch)) {
-      const checkout = records.find((row) => row.path === task.worktree && row.branch === task.branch && !row.removed);
+    const preferred = (task) => [task.stopConfirmed ? 0 : 1, task.updatedAt ?? 0];
+    const newer = (a, b) => { const [x, y] = [preferred(a), preferred(b)]; return x[0] - y[0] || x[1] - y[1]; };
+    for (const task of this.tasks().filter((row) => row.originCwd === this.origin)) {
+      const checkout = task.worktree
+        ? records.find((row) => row.path === task.worktree && row.branch === task.branch && !row.removed)
+        : checkoutForSession(records, task.sessionFile);
+      if (!checkout) continue;
+      const prior = unique.get(checkout.path);
+      // A resumed task gets a new record on the same checkout; the live, newest one owns its PR.
+      if (prior && newer(task, prior.task) <= 0) continue;
       // The branch a checkout is on now is the one its PR comes from, also after a rename.
-      if (checkout) unique.set(checkout.path, { task: { ...task, branch: this.branchOf(checkout) ?? task.branch }, checkout });
+      unique.set(checkout.path, { task: { ...task, branch: this.branchOf(checkout) ?? task.branch ?? checkout.branch }, checkout });
     }
     return [...unique.values()];
   }

@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, watch, wri
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { rexBinary, surfaceTarget } from './provider.ts';
-import { agentIdentityFile, boundedSummary, cwdHolders, sessionCwd, processBirth, processCommand, processParent, probeProcess, taskState } from './tasks.ts';
+import { agentIdentityFile, boundedSummary, checkoutForSession, cwdHolders, sessionCwd, processBirth, processCommand, processParent, probeProcess, taskState } from './tasks.ts';
 import { leaseAlive } from './worktrees.ts';
 
 const quote = (value) => `'${String(value).replaceAll("'", "'\\''")}'`;
@@ -34,6 +34,8 @@ export class RexRecovery {
       }
       const old = previous?.sessionFile === child.sessionFile ? previous : undefined;
       const policy = this.readPolicy(child.sessionFile);
+      const checkout = child.worktree ? { path: child.worktree.path, branch: child.worktree.branch }
+        : old?.worktree ? { path: old.worktree, branch: old.branch } : checkoutForSession(this.worktrees.records(), child.sessionFile);
       this.store.write({
         ...old, version: 1, id: child.id, name: child.name, surface: child.surface,
         sessionFile: child.sessionFile, activityFile: child.activityFile, originCwd: this.originCwd,
@@ -41,7 +43,7 @@ export class RexRecovery {
         logicalId: policy.logicalId, generationId: policy.generationId, policyHash: policy.policyHash,
         taskId: child.taskId, inboxSequence: child.inboxSequence ?? old?.inboxSequence ?? 0,
         stopRequested: ['pending', 'requested'].includes(child.stopState),
-        branch: child.worktree?.branch, worktree: child.worktree?.path,
+        branch: checkout?.branch, worktree: checkout?.path,
         model: child.runtimePlan?.model, thinking: child.runtimePlan?.thinking, updatedAt: Date.now(),
       });
       return true;

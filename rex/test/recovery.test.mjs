@@ -636,3 +636,18 @@ test('terminate signals only a recorded agent whose PID, start time and command 
   assert.equal(f.recovery.terminate({ id: 'run-a' }, signal), true);
   assert.deepEqual(signals, [[222, 'SIGTERM']]);
 });
+
+test('capturing a resumed session without a worktree binding records the checkout it runs in', () => {
+  const f = fixture();
+  const sessionFile = join(f.root, 'resumed.jsonl');
+  writeFileSync(sessionFile, `${JSON.stringify({ type: 'session', cwd: '/w/feat' })}\n`);
+  const child = { id: 'run-b', name: 'resumed', surface: 'session:a/block:b', sessionFile, activityFile: join(f.root, 'b.json'), taskId: 't' };
+  f.recovery.running = () => new Map([[child.id, child]]);
+  f.recovery.worktrees = { records: () => [{ path: '/w/old', branch: 'old', removed: true }, { path: '/w/feat', branch: 'feat/x' }] };
+  f.recovery.capture();
+  assert.deepEqual([f.store.read('run-b').worktree, f.store.read('run-b').branch], ['/w/feat', 'feat/x']);
+  child.worktree = { path: '/w/launched', branch: 'launched' };
+  f.recovery.capture();
+  assert.equal(f.store.read('run-b').worktree, '/w/launched', 'a launch binding still wins');
+  f.recovery.close();
+});
