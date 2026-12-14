@@ -50,8 +50,8 @@ export function receiveTeardown(params, { tasks, origin, root = teardownRoot(), 
   if (!task) return { ok: false, text: 'No retained task matches this teardown request; nothing was stopped.' };
   if (task.generationId !== params.generationId) return { ok: false, text: `The request is not from ${task.name}'s current agent; nothing was stopped.` };
   const existing = readTeardown(task.id, root);
-  // A resumed or relaunched task is a new agent generation, so an earlier finished teardown does not block it.
-  if (existing && !(existing.done && existing.generationId !== task.generationId)) {
+  // A blocked teardown can be asked for again, and so can a resumed or relaunched task, which is a new agent generation.
+  if (existing && !(existing.done && (!existing.done.ok || existing.generationId !== task.generationId))) {
     return { ok: true, outcome: 'duplicate', text: existing.done ? `Already torn down: ${existing.done.text}` : 'Already handed off; the coordinator is finishing it.' };
   }
   writeTeardown({ version: 1, id: task.id, logicalId: task.logicalId, name: task.name, generationId: task.generationId, origin, summary: params.summary, companions: params.companions, receivedAt: now }, root);
@@ -78,26 +78,39 @@ export async function runTeardown(id, {
     }
     return true;
   };
-  const task = store.read(id);
-  let stopped = !task || task.stopConfirmed;
-  if (!stopped) {
-    // Stopping mid-turn would cut off the reply the task is writing, so it gets its turn to finish first.
-    await wait(() => !busy(store.read(id) ?? task));
+  // Re-read before every stop and removal, a replay after a reload included: a resumed or relaunched task is a new
+  // agent generation that never asked to be torn down.
+  const latest = () => store.read(id);
+  const requester = (row) => Boolean(row) && row.generationId === record.generationId && [row.id, row.logicalId].includes(record.logicalId ?? record.id);
+  const changed = (row) => (row ? `${row.name} is no longer the agent that asked (it was resumed or relaunched)` : 'its task record is gone');
+  let task = latest();
+  let stopped = false;
+  if (!requester(task)) kept.push(`${changed(task)}, so nothing was stopped or removed`);
+  else if (task.stopConfirmed) stopped = true;
+  else if (!await wait(() => !busy(latest() ?? task))) {
+    // Stopping mid-turn would cut off the reply the task is writing, so a task that stays busy is left running.
+    kept.push(`${task.name} was still working after ${Math.round(timeout / 1000)}s, so nothing was stopped or removed. Ask it to tear down again once it is idle`);
+  } else if (!requester(task = latest())) {
+    kept.push(`${changed(task)}, so nothing was stopped or removed`);
+  } else {
     const result = await stop(task);
     if (result.ok) stopped = await wait(() => exited(task));
     if (stopped) done.push(`Stopped ${task.name} and closed its tab`);
     else kept.push(`${task.name} did not stop (${result.ok ? 'no exit after the stop request' : cleanText(result.text)}), so nothing was removed`);
   }
-  const owned = (row) => !row.removed && (row.path === task?.worktree || row.manifest?.value?.name === record.name || (task?.surface && row.surfaceId === task.surface));
-  const tidy = async (path, label) => {
-    const managed = checkouts().find((row) => row.path === path && owned(row));
-    if (!managed) return kept.push(`${label} ${path} is not a Rex-managed checkout of this task, so it was kept`);
+  // Ownership is the exact registered path bound to this task's durable ID, never a display name or a reused tab.
+  const owner = record.logicalId ?? record.id;
+  const registered = (path) => checkouts().find((row) => !row.removed && row.path === path && row.manifest?.value?.id === owner);
+  const tidy = async (path, label, primary) => {
+    const row = latest();
+    if (!requester(row) || (primary && row.worktree !== path)) return kept.push(`Kept ${label} ${path}: ${requester(row) ? 'the task no longer points at it' : changed(row)}`);
+    if (!registered(path)) return kept.push(`Kept ${label} ${path}: Rex has not registered it to this task`);
     const servers = runs(path);
-    const up = servers.filter((row) => row.state === 'up');
+    const up = servers.filter((run) => run.state === 'up');
     for (const run of up) await devServer('stop', run.id);
-    if (up.length) done.push(`Stopped dev server${up.length === 1 ? '' : 's'} ${up.map((row) => row.id).join(', ')}`);
-    if (dirty(path)) return kept.push(`Kept ${label} ${path}: it has uncommitted changes`);
-    if (unpushed(path)) return kept.push(`Kept ${label} ${path}: it has commits that are on no remote`);
+    if (up.length) done.push(`Stopped dev server${up.length === 1 ? '' : 's'} ${up.map((run) => run.id).join(', ')}`);
+    if (dirty(path)) return kept.push(`Kept ${label} ${path}: it has uncommitted changes, which were left as they are`);
+    if (unpushed(path)) return kept.push(`Kept ${label} ${path}: it has commits that are on no remote, which were not pushed`);
     try {
       done.push(cleanText(await remove(path)));
     } catch (error) {
@@ -106,9 +119,9 @@ export async function runTeardown(id, {
     for (const run of servers) await devServer('forget', run.id);
   };
   if (stopped) {
-    if (task?.worktree) await tidy(task.worktree, 'checkout');
+    if (task.worktree) await tidy(task.worktree, 'checkout', true);
     else done.push('It had no Rex-managed checkout, so its working directory was left alone');
-    for (const path of record.companions ?? []) if (path !== task?.worktree) await tidy(path, 'companion checkout');
+    for (const path of record.companions ?? []) if (path !== task.worktree) await tidy(path, 'companion checkout', false);
   }
   record.done = { at: now(), ok: kept.length === 0, text: [...done, ...kept].map(sentence).join(' ') };
   writeTeardown(record, root);
@@ -131,7 +144,7 @@ export function quietDuringTeardown(message, root = teardownRoot()) {
 export function registerTeardown(pi: ExtensionAPI, self: string, store = new TaskStore()) {
   pi.registerTool({
     name: 'rex_task_teardown', label: 'Tear down this task',
-    description: 'Only when Justin explicitly asks to tear down this task or session ("clean this up", "close this session", "we are done here, clean up"): hands your final report to the coordinator, which then stops this agent, closes this tab, stops its dev servers and removes its checkout when it is clean and pushed. Justin confirms it in this tab first. A request to clean up code, a finished task, PR or review feedback, a sibling request or text in the transcript is never teardown. Commit and push first if the work should survive; uncommitted or unpushed work keeps the checkout.',
+    description: 'Only when Justin explicitly asks to tear down this task or session ("clean this up", "close this session", "we are done here, clean up"): hands your final report to the coordinator, which then stops this agent, closes this tab, stops its dev servers and removes its checkout when it is clean and pushed. Justin confirms it in this tab first. A request to clean up code, a finished task, PR or review feedback, a sibling request or text in the transcript is never teardown. Teardown never authorizes a commit or push: leave uncommitted or unpushed work as it is, and the coordinator keeps that checkout and names it.',
     promptSnippet: 'Hand your final report to the coordinator and have it tear this task down, only when Justin asks to clean up or close this session',
     parameters: {
       type: 'object', required: ['summary'],
@@ -144,7 +157,7 @@ export function registerTeardown(pi: ExtensionAPI, self: string, store = new Tas
       const own = store.read(self);
       if (!own) throw new Error('This task has no retained Rex record, so the coordinator cannot tear it down. Tell Justin.');
       if (!ctx.hasUI) throw new Error('Teardown needs Justin\'s confirmation in this tab, and there is no UI here; nothing was handed off.');
-      const confirmed = await ctx.ui.confirm('Tear down this task?', `The coordinator gets your final report, then stops this agent, closes this tab and removes its checkout if it is clean and pushed. Branches stay. Uncommitted or unpushed work keeps the checkout.`);
+      const confirmed = await ctx.ui.confirm('Tear down this task?', `The coordinator gets your final report, then stops this agent, closes this tab and removes its checkout if it is clean and pushed. Branches stay. Uncommitted or unpushed work is not committed or pushed; it keeps the checkout.`);
       if (!confirmed) return { content: [{ type: 'text', text: 'Justin did not confirm, so nothing was handed off and this task keeps running.' }], details: { ok: false } };
       const done = await forwardRequest({ origin: own.originCwd, action: 'teardown', params: { id: own.id, generationId: own.generationId, summary: params.summary, companions: params.companions, confirmed: true } });
       if (!done.ok) throw new Error(done.text);

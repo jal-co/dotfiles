@@ -9,7 +9,9 @@ import { quietDuringTeardown, readTeardown, receiveTeardown, registerTeardown, r
 const TASK = { id: 'task-1', logicalId: 'task-1', name: 'fix-toast', originCwd: '/coord', generationId: 'gen-1', worktree: '/wt/fix-toast', surface: 'session:s/block:b', state: 'done' };
 const request = (params, now = Date.now()) => ({ version: 1, id: '00000000-0000-4000-8000-000000000001', origin: '/coord', action: 'teardown', params, createdAt: now });
 
-function world(context, { task = TASK, records = [{ path: TASK.worktree, branch: 'fix/toast' }], dirty = false, unpushed = false, servers = [] } = {}) {
+const OWNED = { path: TASK.worktree, branch: 'fix/toast', manifest: { value: { id: 'task-1', name: 'fix-toast' } } };
+
+function world(context, { task = TASK, records = [OWNED], dirty = false, unpushed = false, servers = [] } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'rex-teardown-'));
   context.after(() => rmSync(root, { recursive: true, force: true }));
   const calls = [];
@@ -78,8 +80,8 @@ test('the agent finishes its turn before it is stopped', async (context) => {
 
 test('uncommitted or unpushed work, a refused removal or a failed stop keeps the checkout and names the blocker', async (context) => {
   for (const [options, pattern] of [
-    [{ dirty: true }, /Kept checkout \/wt\/fix-toast: it has uncommitted changes\.$/],
-    [{ unpushed: true }, /Kept checkout \/wt\/fix-toast: it has commits that are on no remote\.$/],
+    [{ dirty: true }, /Kept checkout \/wt\/fix-toast: it has uncommitted changes, which were left as they are\.$/],
+    [{ unpushed: true }, /Kept checkout \/wt\/fix-toast: it has commits that are on no remote, which were not pushed\.$/],
   ]) {
     const w = world(context, options);
     w.receive();
@@ -100,16 +102,16 @@ test('uncommitted or unpushed work, a refused removal or a failed stop keeps the
 
 test('companion checkouts are removed only when Rex manages them for this task', async (context) => {
   const records = [
-    { path: TASK.worktree },
-    { path: '/wt/mastra-companion', manifest: { value: { name: 'fix-toast' } } },
-    { path: '/wt/someone-else', manifest: { value: { name: 'other-task' } } },
+    OWNED,
+    { path: '/wt/mastra-companion', manifest: { value: { id: 'task-1', name: 'fix-toast' } } },
+    { path: '/wt/someone-else', manifest: { value: { id: 'task-2', name: 'other-task' } } },
   ];
   const w = world(context, { records });
   w.receive({ companions: ['/wt/mastra-companion', '/wt/someone-else', '/wt/raw-git'] });
   const record = await runTeardown(TASK.id, w.deps);
   assert.deepEqual(w.calls.filter(([verb]) => verb === 'remove').map(([, path]) => path), [TASK.worktree, '/wt/mastra-companion']);
-  assert.match(record.done.text, /companion checkout \/wt\/someone-else is not a Rex-managed checkout of this task, so it was kept\./);
-  assert.match(record.done.text, /companion checkout \/wt\/raw-git is not a Rex-managed checkout of this task, so it was kept\./);
+  assert.match(record.done.text, /Kept companion checkout \/wt\/someone-else: Rex has not registered it to this task\./);
+  assert.match(record.done.text, /Kept companion checkout \/wt\/raw-git: Rex has not registered it to this task\./);
 });
 
 test('a task outside a managed worktree is stopped and its directory left alone', async (context) => {
@@ -154,4 +156,64 @@ test('the task tool hands off only after Justin confirms in its tab, and returns
   const accepted = await run({ hasUI: true, ui: { confirm: async () => true } });
   assert.equal(accepted.content[0].text, 'The coordinator has your final report.');
   assert.deepEqual(received, [{ tool: 'teardown', params: { id: 'task-1', generationId: 'gen-1', summary: 'Shipped #12.', companions: [] } }]);
+});
+
+test('a task still working when the wait ends is not stopped, and can be asked again', async (context) => {
+  const w = world(context, { task: { ...TASK, state: 'working' } });
+  w.receive();
+  const record = await runTeardown(TASK.id, { ...w.deps, timeout: 30 });
+  assert.deepEqual(w.calls, [], 'no stop and no removal on a busy timeout');
+  assert.equal(record.done.ok, false);
+  assert.equal(record.done.text, 'fix-toast was still working after 0s, so nothing was stopped or removed. Ask it to tear down again once it is idle.');
+  w.set({ state: 'done' });
+  assert.equal(w.receive().outcome, 'received', 'a blocked teardown can be requested again');
+  assert.equal((await runTeardown(TASK.id, w.deps)).done.ok, true);
+});
+
+test('ownership is the exact registered path bound to the task\'s durable ID, never its name or tab', async (context) => {
+  for (const records of [
+    [{ ...OWNED, manifest: { value: { id: 'someone-else', name: 'fix-toast' } } }],
+    [{ path: TASK.worktree, surfaceId: TASK.surface, manifest: { value: { name: 'fix-toast' } } }],
+    [{ path: TASK.worktree }],
+    [{ ...OWNED, path: '/wt/fix-toast-other' }],
+  ]) {
+    const w = world(context, { records });
+    w.receive();
+    const record = await runTeardown(TASK.id, w.deps);
+    assert.ok(!w.calls.some(([verb]) => verb === 'remove'), JSON.stringify(records));
+    assert.match(record.done.text, /Kept checkout \/wt\/fix-toast: Rex has not registered it to this task\./);
+  }
+});
+
+test('a task resumed or relaunched after the request is not stopped or cleaned up, on a replay too', async (context) => {
+  const before = world(context);
+  before.receive();
+  before.set({ generationId: 'gen-2' });
+  const replay = await runTeardown(TASK.id, before.deps);
+  assert.deepEqual(before.calls, []);
+  assert.equal(replay.done.text, 'fix-toast is no longer the agent that asked (it was resumed or relaunched), so nothing was stopped or removed.');
+
+  const during = world(context, { task: { ...TASK, state: 'working' } });
+  during.receive();
+  setTimeout(() => during.set({ state: 'done', generationId: 'gen-2' }), 20);
+  await runTeardown(TASK.id, during.deps);
+  assert.deepEqual(during.calls, [], 'the generation is rechecked after the wait, right before the stop');
+
+  const afterStop = world(context);
+  afterStop.receive();
+  const record = await runTeardown(TASK.id, { ...afterStop.deps, stop: async () => { afterStop.set({ stopConfirmed: true, generationId: 'gen-2' }); return { ok: true, text: 'stopped' }; } });
+  assert.ok(!afterStop.calls.some(([verb]) => verb === 'remove'), 'and again right before each removal');
+  assert.match(record.done.text, /Kept checkout \/wt\/fix-toast: fix-toast is no longer the agent that asked/);
+
+  const stoppedBeforeReload = world(context, { task: { ...TASK, stopConfirmed: true } });
+  stoppedBeforeReload.receive();
+  await runTeardown(TASK.id, stoppedBeforeReload.deps);
+  assert.deepEqual(stoppedBeforeReload.calls.map(([verb]) => verb), ['remove'], 'a replay after the stop finishes only the removal');
+});
+
+test('the teardown guidance never asks the agent to commit or push', () => {
+  let tool;
+  registerTeardown({ registerTool: (definition) => { tool = definition; } }, TASK.id, { read: () => TASK });
+  assert.match(tool.description, /Teardown never authorizes a commit or push/);
+  assert.doesNotMatch(tool.description, /[Cc]ommit and push first/);
 });
