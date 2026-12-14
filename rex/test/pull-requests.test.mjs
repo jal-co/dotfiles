@@ -625,3 +625,20 @@ test('a merged PR whose cleanup was deferred is cleaned up on a later sweep once
   await watcher.tick();
   assert.equal(f.messages.length, 2);
 });
+
+test('registrations made in parallel queue behind each other instead of failing', async (context) => {
+  const f = fixture();
+  context.after(() => f.watcher.close());
+  const second = { ...f.task, id: 'task-b', logicalId: 'logical-b', name: 'second', worktree: '/checkout-b', branch: 'feat/b' };
+  f.records.push({ path: '/checkout-b', repo: '/repository', branch: 'feat/b' });
+  f.options.tasks = () => [f.task, second];
+  const other = { ...f.pr, url: 'https://github.com/example/project/pull/13', headRefName: 'feat/b' };
+  const query = f.options.query;
+  f.watcher.tasks = () => [f.task, second];
+  f.watcher.query = async (args) => (args[2] === other.url ? { ...other } : query(args));
+  const [a, b] = await Promise.all([f.watcher.track('task-a', f.pr.url), f.watcher.track('task-b', other.url)]);
+  assert.deepEqual([a.url, b.url], [f.pr.url, other.url]);
+  await assert.rejects(f.watcher.track('task-a', 'https://github.com/other/repo/pull/1'), /PR repository differs/);
+  assert.equal((await f.watcher.track('task-b', other.url)).taskId, 'task-b', 'a failed registration does not block the next one');
+  assert.equal(f.watcher.tracking, undefined);
+});

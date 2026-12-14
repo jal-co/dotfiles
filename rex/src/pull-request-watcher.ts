@@ -205,14 +205,18 @@ export class PullRequestWatcher {
   }
   async track(taskId, url) {
     assert.ok(!this.closed, 'PR watcher has stopped');
-    assert.ok(!this.tracking, 'PR registration is already in progress');
-    this.tracking = (async () => {
+    // Registrations queue behind each other: the coordinator often tracks several PRs in parallel tool calls.
+    const run = async () => {
       if (this.pending) await this.pending;
       const row = await this.store.exclusive(this.origin, () => this.register(taskId, url));
       assert.ok(row, 'Another coordinator is checking PRs for this origin; try again in a minute');
       return row;
-    })().finally(() => { this.tracking = undefined; });
-    return this.tracking;
+    };
+    const registration = this.tracking ? this.tracking.then(run) : run();
+    const tail = registration.catch(() => undefined);
+    this.tracking = tail;
+    void tail.then(() => { if (this.tracking === tail) this.tracking = undefined; });
+    return registration;
   }
   async register(taskId, url) {
     const candidate = this.candidates().find(({ task }) => task.id === taskId || task.logicalId === taskId);
