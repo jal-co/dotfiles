@@ -32,18 +32,25 @@
       "message": "Force pushing rewrites shared history. Use --force-with-lease, or request an override if this branch is yours alone."
     },
     {
-      "pattern": "\\bgit\\s+rebase\\b",
+      "pattern": "\\bgit\\s+(?:-[Cc]\\s+(?:\"[^\"]*\"|'[^']*'|\\S+)\\s+|--[\\w-]+(?:=\\S+)?\\s+)*rebase\\b",
       "flags": "i",
       "level": "guarded",
       "group": "git",
       "label": "Git rebase"
     },
     {
-      "pattern": "\\bgit\\s+reset\\b[^;&|\\n]*--hard\\b",
+      "pattern": "\\bgit\\s+(?:-[Cc]\\s+(?:\"[^\"]*\"|'[^']*'|\\S+)\\s+|--[\\w-]+(?:=\\S+)?\\s+)*reset\\b[^;&|\\n]*--hard\\b",
       "flags": "i",
       "level": "guarded",
       "group": "git",
       "label": "Git hard reset"
+    },
+    {
+      "pattern": "\\bgit\\s+(?:-[Cc]\\s+(?:\"[^\"]*\"|'[^']*'|\\S+)\\s+|--[\\w-]+(?:=\\S+)?\\s+)*pull\\b[^;&|\\n]*\\s(?:--rebase\\b(?!=(?:false|no)\\b)|-r\\b)",
+      "flags": "i",
+      "level": "guarded",
+      "group": "git",
+      "label": "Git pull with rebase"
     },
     {
       "pattern": "\\bgh\\s+pr\\s+merge\\b",
