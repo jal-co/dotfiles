@@ -13,6 +13,7 @@ import { coordinatorInstructions } from './instructions.ts';
 import { readModules } from './module-config.ts';
 import { processBirth, TaskStore } from './tasks.ts';
 import { registerPullRequests } from './pull-requests.ts';
+import { STAGE_TEXT } from './pull-request-watcher.ts';
 import { TaskHistory } from './history.ts';
 import { RexRecovery } from './recovery.ts';
 import { forwardRequest, RequestInbox, requestRoot } from './requests.ts';
@@ -605,6 +606,18 @@ export default async function rexAgents(pi: ExtensionAPI) {
     if (globalThis[slot] !== inbox) void globalThis[slot]?.close();
     globalThis[slot] = inbox;
     inbox.start();
+    let badges = { at: 0, byName: new Map() };
+    hostState.taskBadge = (name) => {
+      if (Date.now() - badges.at > 30_000) {
+        badges = { at: Date.now(), byName: new Map() };
+        try {
+          for (const row of pullRequests.entries(ctx.cwd).filter((entry) => entry.state === 'OPEN' && STAGE_TEXT[entry.stage]).sort((a, b) => String(a.checkedAt).localeCompare(String(b.checkedAt)))) {
+            badges.byName.set(row.name, `${STAGE_TEXT[row.stage]} #${row.url.split('/').at(-1)}`);
+          }
+        } catch (error) { reportModuleError(error); }
+      }
+      return badges.byName.get(name);
+    };
     const flags = readModules();
     if (!flags.recovery && !flags.overview) return;
     recovery = new RexRecovery({

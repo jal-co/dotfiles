@@ -303,6 +303,8 @@ test('the inbox collects questions, failures, finished work and merged PRs waiti
   });
   assert.equal(result.merged[0].approval, true);
   assert.deepEqual(buildView(0, { ...data, tasks: [], prs: [] }).map((row) => row.text), ['Nothing needs you right now.']);
+  prs[0].stage = 'merge';
+  assert.deepEqual(sections(buildView(0, data))['Ready to merge'], ['in-review'], 'an approved, green PR waits on Justin');
 });
 
 test('search results render in their own tab', () => {
@@ -686,6 +688,8 @@ test('a started issue with no agent or PR is colored by its Linear state', async
   assert.deepEqual(agentLabel({ issue: { state: { name: 'In Review', type: 'started' } } }), { text: 'in review', tone: 'blue' });
   assert.deepEqual(agentLabel({ issue: { state: { name: 'In Progress', type: 'started' } } }), { text: 'in progress', tone: 'yellow' });
   assert.deepEqual(agentLabel({ issue: { state: { name: 'Todo', type: 'unstarted' } } }), { text: '', tone: 'dim' });
+  const idle = { id: 't', state: 'done' };
+  assert.deepEqual(['draft', 'review', 'merge', undefined].map((stage) => agentLabel({ task: idle, pr: { state: 'OPEN', stage } }).text), ['draft PR', 'ready for review', '◆ ready to merge', 'ready for review']);
 });
 
 test('the Machine view leads with CPU and memory, lists stale and unsure processes apart, and stops only after a confirmation', () => {

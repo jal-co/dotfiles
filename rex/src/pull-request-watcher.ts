@@ -11,8 +11,20 @@ import { lockOwnerGone, reclaimLock } from './worktrees.ts';
 
 const execute = promisify(execFile);
 const fields = 'url,state,mergedAt,headRefName,headRefOid,headRepository';
-const FEEDBACK = 'author,baseRefName,reviews,comments,statusCheckRollup,mergeable';
+const FEEDBACK = 'author,baseRefName,reviews,comments,statusCheckRollup,mergeable,isDraft,reviewDecision';
 const FAILED = ['FAILURE', 'ERROR', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE'];
+const PASSED = ['SUCCESS', 'NEUTRAL', 'SKIPPED'];
+
+// A check run in progress has no conclusion and no state yet, so it does not count as passed.
+export const checksPassed = (pr) => Boolean(pr.statusCheckRollup?.length) && pr.statusCheckRollup.every((check) => PASSED.includes(check.conclusion || check.state));
+
+export function stageOf(pr) {
+  if (pr.state !== 'OPEN' || ![true, false].includes(pr.isDraft)) return undefined;
+  if (pr.isDraft) return 'draft';
+  return pr.reviewDecision === 'APPROVED' && pr.mergeable === 'MERGEABLE' && checksPassed(pr) ? 'merge' : 'review';
+}
+
+export const STAGE_TEXT = { draft: 'draft', review: 'ready for review', merge: 'ready to merge' };
 // Deploy previews and issue linkbacks are not review feedback.
 const SILENT = /^(?:vercel|linear|changeset-bot|netlify)(?:\[bot\])?$/;
 const firstLine = (value) => cleanText(String(value ?? '').replace(/<!--[\s\S]*?-->|<[^>]*>/g, '').split('\n').map((line) => line.replace(/[*_`#>]|\[!\w+\]/g, '').trim()).find(Boolean) ?? '').slice(0, 200);
@@ -60,6 +72,7 @@ export function feedbackItems(pr) {
     if (name && FAILED.includes(check.conclusion ?? check.state)) items.push({ key: `ci:${pr.headRefOid}:${name}`, text: `check ${name} failed on ${String(pr.headRefOid).slice(0, 7)}` });
   }
   if (pr.mergeable === 'CONFLICTING') items.push({ key: `conflict:${pr.headRefOid}`, text: `merge conflict with ${pr.baseRefName ?? 'its base branch'}` });
+  else if (pr.isDraft && checksPassed(pr)) items.push({ key: `ready:${pr.headRefOid}`, text: `every check passed on ${String(pr.headRefOid).slice(0, 7)} and it is still a draft` });
   return items;
 }
 
@@ -68,6 +81,7 @@ export function feedbackMessage(row, pr, items) {
   return [
     `New feedback on your PR ${row.url}:`,
     ...items.map((item) => `- ${item.text}`),
+    ...(items.some((item) => item.key.startsWith('ready:')) ? [`If nothing else above needs a fix, mark it ready for review now with \`gh pr ready ${number} -R ${repository}\`; do not ask first.`] : []),
     `Read the details with gh: \`gh pr view ${number} -R ${repository} --comments\`, inline review comments with \`gh api repos/${repository}/pulls/${number}/comments\`, and \`gh pr checks ${number} -R ${repository}\`. Fix what is valid${pr.mergeable === 'CONFLICTING' ? `; for the conflict, merge origin/${pr.baseRefName ?? 'the base branch'} into your branch and resolve it` : ''}. ${STANDING_PERMISSIONS} Report briefly when done.`,
   ].join('\n');
 }
@@ -181,7 +195,9 @@ export class PullRequestWatcher {
     const row = { ...previous, version: 1, origin: this.origin, url: pr.url, taskId: candidate.task.id,
       name: candidate.task.name, checkout: candidate.checkout.path, repositoryPath: candidate.checkout.repo,
       branch: candidate.task.branch, state: pr.state, mergedAt: pr.mergedAt, head: pr.headRefOid,
-      checkedAt: new Date().toISOString(), cleanup: previous?.cleanup ?? 'pending' };
+      checkedAt: new Date().toISOString(), cleanup: previous?.cleanup ?? 'pending',
+      // A discovery lookup does not read the review fields, so an open PR keeps its last known stage.
+      stage: stageOf(pr) ?? (pr.state === 'OPEN' ? previous?.stage : undefined) };
     // Rows saved before feedback routing existed start from a baseline instead of replaying old comments.
     if (!previous) row.feedback = { seen: [] };
     if (!this.closed) this.store.write(row);
@@ -288,13 +304,27 @@ export class PullRequestWatcher {
   async route(row, pr) {
     if (this.closed || !this.deliver || row.state !== 'OPEN' || !Array.isArray(pr.reviews)) return;
     const items = feedbackItems(pr);
-    const keep = (seen) => this.store.write({ ...row, feedback: { seen } });
-    if (!row.feedback) return keep(items.map((item) => item.key));
-    const fresh = items.filter((item) => !row.feedback.seen.includes(item.key));
-    if (!fresh.length) return;
+    const merge = row.stage === 'merge' ? `merge:${pr.headRefOid}` : undefined;
+    const current = [...items.map((item) => item.key), ...(merge ? [merge] : [])];
+    // Rows from before feedback routing start from a baseline; only the ready nudge is not old news.
+    const seen = row.feedback ? [...row.feedback.seen] : items.filter((item) => !item.key.startsWith('ready:')).map((item) => item.key);
+    const keep = (keys) => {
+      const next = current.filter((key) => keys.includes(key));
+      if (JSON.stringify(next) !== JSON.stringify(row.feedback?.seen)) this.store.write({ ...row, feedback: { seen: next } });
+    };
+    if (merge && !seen.includes(merge)) {
+      const { number } = prIdentity(row.url);
+      this.send({ customType: 'rex_pr_ready', display: true,
+        content: `#${number} (${row.name}) is approved, mergeable and every check passed: ${row.url}\nTell Justin exactly one line: "#${number} is ready to merge." Never merge it yourself.` },
+      { triggerTurn: true, deliverAs: 'followUp' });
+      seen.push(merge);
+    }
+    const fresh = items.filter((item) => !seen.includes(item.key));
+    if (!fresh.length) return keep(seen);
     const outcome = await this.deliver(row, feedbackMessage(row, pr, fresh));
-    if (outcome === 'busy' || this.closed) return;
-    keep(items.map((item) => item.key));
+    if (this.closed) return;
+    if (outcome === 'busy') return keep(seen);
+    keep(current);
     if (outcome === 'gone') {
       this.send({ customType: 'rex_pr_feedback', display: true,
         content: `New feedback on ${row.url} for ${row.name}, but its agent is not running, so nobody acted on it:\n${fresh.map((item) => `- ${item.text}`).join('\n')}\nTell Justin in one line.` },

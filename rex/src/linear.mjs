@@ -185,7 +185,9 @@ export function agentLabel({ task, pr, issue }) {
   if (issue?.state.type === 'completed') return { text: '✓ done', tone: 'green' };
   if (issue?.state.type === 'canceled') return { text: '– canceled', tone: 'dim' };
   if (pr?.state === 'MERGED') return { text: 'merged', tone: 'magenta' };
-  if (pr?.state === 'OPEN') return { text: 'in review', tone: 'blue' };
+  if (pr?.state === 'OPEN' && pr.stage === 'merge') return { text: '◆ ready to merge', tone: 'green' };
+  if (pr?.state === 'OPEN' && pr.stage === 'draft') return { text: 'draft PR', tone: 'dim' };
+  if (pr?.state === 'OPEN') return { text: 'ready for review', tone: 'blue' };
   if (task?.completed || task?.state === 'done') return { text: '✓ done', tone: 'green' };
   if (live(task)) return { text: '○ idle', tone: 'dim' };
   if (issue?.state.type === 'started') return /review/i.test(issue.state.name) ? { text: 'in review', tone: 'blue' } : { text: cleanText(issue.state.name).toLowerCase(), tone: 'yellow' };
@@ -353,6 +355,7 @@ export function inbox(data) {
   const waiting = (task) => ['OPEN', 'MERGED'].includes(pullRequestFor(task, data.prs)?.state);
   const asked = pick((task) => task.state === 'blocked', 'enter opens its tab to answer · s reply · h hide');
   const broken = pick((task) => ['error', 'unknown'].includes(task.state), 'u resume · d retire · D clean up · h hide');
+  const mergeable = pick((task) => pullRequestFor(task, data.prs)?.stage === 'merge' && pullRequestFor(task, data.prs).state === 'OPEN', 'o opens the PR to merge · h hide');
   const review = pick((task) => task.state === 'done' && !waiting(task), 'enter opens its tab to review · s follow up · D clean up · h hide');
   const merged = data.prs.filter((pr) => pr.state === 'MERGED' && pr.cleanup === 'pending' && !shown.has(pr.taskId))
     .sort((a, b) => String(b.mergedAt).localeCompare(String(a.mergedAt))).map((pr) => {
@@ -363,7 +366,7 @@ export function inbox(data) {
   const coordinator = coordinatorItems(data.coordinator);
   const landing = readyToLand(data.work).map((entry) => workItem(data.work, entry));
   const flagged = (data.work?.entries ?? []).filter((entry) => entry.flag && !isClosed(entry)).map((entry) => workItem(data.work, entry));
-  return { coordinator, asked, broken, review, merged, landing, flagged, count: coordinator.length + asked.length + broken.length + review.length + merged.length + landing.length + flagged.length };
+  return { coordinator, asked, broken, review, mergeable, merged, landing, flagged, count: coordinator.length + asked.length + broken.length + review.length + mergeable.length + merged.length + landing.length + flagged.length };
 }
 
 function archiveItem(row, data) {
@@ -413,9 +416,9 @@ export function remoteSections(remote = {}, showStopped = false) {
 
 export function buildView(tab, data, { mode = 'brief', showStopped = false, now = Date.now(), search, filter } = {}) {
   if (tab === 0) {
-    const { coordinator, asked, broken, review, merged, landing, flagged, count } = inbox(data);
+    const { coordinator, asked, broken, review, mergeable, merged, landing, flagged, count } = inbox(data);
     if (!count) return [note('Nothing needs you right now.')];
-    return [...section('Coordinator asks', coordinator), ...section('Agents asking', asked), ...section('Approve cleanup', merged), ...section('Failed or crashed', broken), ...section('Ready for review', review), ...section('Ready to land', landing), ...section('Check work', flagged)];
+    return [...section('Coordinator asks', coordinator), ...section('Agents asking', asked), ...section('Ready to merge', mergeable), ...section('Approve cleanup', merged), ...section('Failed or crashed', broken), ...section('Ready for review', review), ...section('Ready to land', landing), ...section('Check work', flagged)];
   }
   if (tab === TASKS_TAB) return tasksView(data, { showStopped, filter, now });
   if (tab === SEARCH_TAB) {

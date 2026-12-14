@@ -1083,11 +1083,13 @@ function renderSubagentWidgetLines(
 	const liveRows = agents.map((agent) => {
 		const projection = projectLifecycle(ensureLifecycle(agent), now);
 		const cancel = cancelStatus(agent);
-		const status =
+		const badge = runtimeState.taskBadge(agent.name);
+		const lifecycle =
 			cancel ??
 			(statusConfig.enabled
 				? formatLifecycleStatus(projection, now)
 				: "starting…");
+		const status = badge ? `${lifecycle} · ${badge}` : lifecycle;
 		return {
 			active: ["active", "starting", "running", "blocked"].includes(
 				projection.kind,
@@ -1110,7 +1112,7 @@ function renderSubagentWidgetLines(
 		accent: ATTACHED_ACCENTS[task.state] ?? DIM,
 		name: task.name,
 		model: task.model ?? "",
-		status: task.reason ? `${task.state} · ${task.reason}` : task.state,
+		status: [task.state, runtimeState.taskBadge(task.name) ?? task.reason].filter(Boolean).join(" · "),
 		elapsed: "reattached",
 	}));
 	const rows = [...liveRows, ...attachedRows];
@@ -2067,6 +2069,8 @@ function startStatusRefresh(pi: ExtensionAPI) {
 export const runtimeState = {
 	runningSubagents,
 	attachedTasks: (): AttachedTask[] => [],
+	// Set by the Rex package: a short PR stage such as "ready to merge #7082" for a task name.
+	taskBadge: (_name: string): string | undefined => undefined,
 	refreshWidget() {
 		if (runningSubagents.size > 0 || runtimeState.attachedTasks().length > 0) {
 			startWidgetRefresh();
