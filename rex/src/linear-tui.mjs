@@ -1539,5 +1539,10 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   if (!process.stdout.isTTY) throw new Error('rex-linear needs an interactive terminal.');
   const app = new LinearApp();
   process.on('uncaughtException', (error) => { app.stop(); console.error(error); process.exit(1); });
+  // The coordinator sends SIGUSR2 after a Rex change: load the new code in this same process and tab.
+  process.on('SIGUSR2', () => {
+    app.stop();
+    process.execve(process.execPath, [process.execPath, ...process.execArgv, ...process.argv.slice(1)], process.env);
+  });
   app.start();
 }

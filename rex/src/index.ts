@@ -14,6 +14,7 @@ import { readModules } from './module-config.ts';
 import { processBirth, TaskStore } from './tasks.ts';
 import { registerPullRequests } from './pull-requests.ts';
 import { STAGE_TEXT } from './pull-request-watcher.ts';
+import { committedRevision, restartCommandCenters } from './self-reload.ts';
 import { TaskHistory } from './history.ts';
 import { RexRecovery } from './recovery.ts';
 import { forwardRequest, RequestInbox, requestRoot } from './requests.ts';
@@ -75,6 +76,37 @@ export default async function rexAgents(pi: ExtensionAPI) {
     latestContext?.ui.notify(`Could not reach ${name}: ${text}`, 'warning');
     return 'gone';
   };
+  // Loads new Rex code by itself, so Justin never runs /reload or restarts the command center.
+  const loadedRevision = committedRevision();
+  let reloadRequested = false;
+  pi.registerTool({
+    name: 'rex_reload', label: 'Reload Rex',
+    description: 'Load new Rex code now: restart the command center in its own tab and reload this coordinator once the turn ends. It also happens by itself after a turn when a new commit touched Rex and Rex has no uncommitted changes. Task agents keep running and are reconnected.',
+    parameters: Type.Object({}),
+    async execute() {
+      reloadRequested = true;
+      return { content: [{ type: 'text', text: 'Reloading Rex after this response.' }], details: {}, terminate: true };
+    },
+  });
+  pi.on('agent_settled', () => {
+    const revision = committedRevision();
+    if (!reloadRequested && (!revision || revision === loadedRevision)) return;
+    reloadRequested = false;
+    pi.sendUserMessage('/rex-reload', { expandPromptTemplates: true });
+  });
+  pi.registerCommand('rex-reload', {
+    description: 'Restart the command center in its tab and reload the coordinator with the current Rex code',
+    handler: async (_args, ctx) => {
+      const { restarted, old } = restartCommandCenters();
+      const revision = committedRevision();
+      ctx.ui.notify([
+        `Loading Rex${revision ? ` at ${revision.slice(0, 7)}` : ''}.`,
+        restarted.length ? `Restarted the command center in its tab (process ${restarted.join(', ')}).` : '',
+        old.length ? `The command center in process ${old.join(', ')} predates self-restart; close it with q and run rex-linear in that tab once.` : '',
+      ].filter(Boolean).join(' '), 'info');
+      await ctx.reload();
+    },
+  });
   const work = registerWork(pi, { wake: toTask, organizer: {
     facts: (ctx) => ({
       tasks: new TaskStore().list(), prs: pullRequests.entries(ctx.cwd), origin: ctx.cwd,

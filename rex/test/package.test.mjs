@@ -55,10 +55,12 @@ test('the native package loads lifecycle and PR tools without modifying the inst
   const loaded = await loadExtensions([join(root, 'src/index.ts')], root);
   assert.deepEqual(loaded.errors, []);
   const extension = loaded.extensions[0];
-  for (const name of ['subagent', 'subagent_send', 'subagent_stop', 'worktree_list', 'worktree_remove', 'rex_pr_track', 'rex_task_history', 'rex_task_stash', 'rex_work']) {
+  for (const name of ['subagent', 'subagent_send', 'subagent_stop', 'worktree_list', 'worktree_remove', 'rex_pr_track', 'rex_task_history', 'rex_task_stash', 'rex_work', 'rex_reload']) {
     assert.ok(extension.tools.has(name), name);
   }
   assert.ok(extension.commands.has('rex-prs'));
+  assert.ok(extension.commands.has('rex-reload'));
+  assert.equal((await extension.tools.get('rex_reload').definition.execute('reload', {})).terminate, true, 'the reload runs once the turn ends, never inside a tool call');
   const ctx = { sessionManager: { getBranch: () => [] }, ui: { setWidget() {}, notify() {}, setStatus() {} } };
   for (const handler of extension.handlers.get('session_shutdown') ?? []) await handler({ reason: 'quit' }, ctx);
   assert.equal(existsSync(installed) ? readFileSync(installed, 'utf8') : null, before);
