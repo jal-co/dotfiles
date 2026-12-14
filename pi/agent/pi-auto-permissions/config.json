@@ -32,6 +32,27 @@
       "message": "Force pushing rewrites shared history. Use --force-with-lease, or request an override if this branch is yours alone."
     },
     {
+      "pattern": "\\bgit\\s+rebase\\b",
+      "flags": "i",
+      "level": "guarded",
+      "group": "git",
+      "label": "Git rebase"
+    },
+    {
+      "pattern": "\\bgit\\s+reset\\b[^;&|\\n]*--hard\\b",
+      "flags": "i",
+      "level": "guarded",
+      "group": "git",
+      "label": "Git hard reset"
+    },
+    {
+      "pattern": "\\bgh\\s+pr\\s+merge\\b",
+      "flags": "i",
+      "level": "guarded",
+      "group": "gh",
+      "label": "Merge PR"
+    },
+    {
       "pattern": "\\bnpm\\s+publish\\b",
       "flags": "i",
       "level": "guarded",
