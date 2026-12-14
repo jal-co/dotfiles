@@ -1,20 +1,22 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, mkdtempSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 import { evaluateGate, hasUserSkip, isGatedCommand, selectSourceFiles, type Exec } from "./core.js";
 
-const realExec: Exec = async (command, args) => {
+const execWith = (env: NodeJS.ProcessEnv): Exec => async (command, args) => {
 	try {
-		const stdout = execFileSync(command, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+		const stdout = execFileSync(command, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env });
 		return { stdout, stderr: "", code: 0 };
 	} catch (error) {
 		const failure = error as { stdout?: string; stderr?: string; status?: number };
 		return { stdout: failure.stdout ?? "", stderr: failure.stderr ?? "", code: failure.status ?? 1 };
 	}
 };
+const realExec = execWith(process.env);
+const SLOP = "export function f(input: unknown): unknown {\n\treturn input as any as string;\n}\n";
 
 function makeRepo(fileName: string, contents: string): string {
 	const root = mkdtempSync(join(tmpdir(), "anti-slop-gate-"));
@@ -85,6 +87,39 @@ test("merging the base in only checks lines the branch wrote, even before the me
 	const reason = await evaluateGate(realExec, branch, "git push");
 	assert.ok(reason?.includes("shared.ts:9"), reason);
 	assert.ok(!reason?.includes("shared.ts:7"), reason);
+});
+
+test("a stacked branch is measured against the base Rex recorded for its checkout", async () => {
+	const root = mkdtempSync(join(tmpdir(), "anti-slop-stacked-"));
+	const origin = join(root, "origin.git");
+	const child = join(root, "child");
+	const git = (...args: string[]) => execFileSync("git", ["-C", child, "-c", "user.email=t@t", "-c", "user.name=t", ...args], { stdio: "pipe" });
+	execFileSync("git", ["init", "-q", "--bare", "-b", "main", origin]);
+	execFileSync("git", ["clone", "-q", origin, child], { stdio: "pipe" });
+	git("commit", "-q", "--allow-empty", "-m", "base");
+	git("push", "-q", "origin", "main");
+	git("checkout", "-q", "-b", "parent");
+	writeFileSync(join(child, "parent.ts"), SLOP);
+	git("add", ".");
+	git("commit", "-q", "-m", "parent's slop");
+	git("push", "-q", "origin", "parent");
+	git("checkout", "-q", "-b", "child");
+	writeFileSync(join(child, "child.ts"), "export const answer: number = 42;\n");
+	git("add", ".");
+	git("commit", "-q", "-m", "child change");
+
+	const home = join(root, "home");
+	mkdirSync(join(home, ".rex", "registry"), { recursive: true });
+	const env = { ...process.env, HOME: home, PATH: `${dirname(execFileSync("which", ["node"], { encoding: "utf8" }).trim())}:${process.env.PATH}` };
+	const withoutRecord = await evaluateGate(execWith(env), child, "git push");
+	assert.ok(withoutRecord?.includes("parent.ts"), "without a recorded base, the parent's code counts as changed");
+
+	writeFileSync(join(home, ".rex", "registry", "child.json"), JSON.stringify({ path: child, branch: "child", manifest: { value: { baseRef: "origin/parent" } } }));
+	assert.equal(await evaluateGate(execWith(env), child, "git push"), undefined);
+	appendFileSync(join(child, "child.ts"), SLOP);
+	git("commit", "-q", "-am", "child slop");
+	const reason = await evaluateGate(execWith(env), child, "git push");
+	assert.ok(reason?.includes("child.ts") && !reason.includes("parent.ts"), reason);
 });
 
 test("evaluateGate stays out of the way", async () => {

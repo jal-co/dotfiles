@@ -1,10 +1,36 @@
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { readdirSync, readFileSync, realpathSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 
 // A branch's whole diff can run to megabytes; the default 1 MB buffer crashes with ENOBUFS.
 const git = (cwd, args) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 256 * 1024 * 1024 }).trim();
 const tryGit = (cwd, args) => { try { return git(cwd, args); } catch { return null; } };
+const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+// A stacked PR targets another branch, which Rex's recorded base doesn't know about.
+const prBase = (root) => {
+  if (!tryGit(root, ["remote", "get-url", "origin"])?.includes("github.com")) return null;
+  try {
+    const name = execFileSync("gh", ["pr", "view", "--json", "baseRefName", "-q", ".baseRefName"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 15_000 }).trim();
+    return name ? `origin/${name}` : null;
+  } catch {
+    return null;
+  }
+};
+
+const rexBase = (root) => {
+  const registry = join(homedir(), ".rex", "registry");
+  let names;
+  try { names = readdirSync(registry).filter((name) => name.endsWith(".json")); } catch { return null; }
+  for (const name of names) {
+    try {
+      const record = JSON.parse(readFileSync(join(registry, name), "utf8"));
+      if (!record.removed && realpathSync(record.path) === realpathSync(root)) return record.manifest?.value?.baseRef ?? null;
+    } catch {}
+  }
+  return null;
+};
 
 const report = JSON.parse(readFileSync(0, "utf8"));
 const cache = new Map();
@@ -14,10 +40,10 @@ const changedFor = (file) => {
   const root = tryGit(cwd, ["rev-parse", "--show-toplevel"]);
   if (!root) return null;
   if (!cache.has(root)) {
-    const candidates = [process.env.ANTI_SLOP_BASE, "origin/HEAD", "origin/main", "origin/master"].filter(Boolean);
+    const candidates = [process.env.ANTI_SLOP_BASE, prBase(root), rexBase(root), "origin/HEAD", "origin/main", "origin/master"].filter(Boolean);
     // Mid-merge, the working tree already holds the base's new code; MERGE_HEAD moves the merge-base past it.
     const heads = tryGit(root, ["rev-parse", "-q", "--verify", "MERGE_HEAD"]) ? ["HEAD", "MERGE_HEAD"] : ["HEAD"];
-    const base = candidates.map((ref) => tryGit(root, ["merge-base", ref, ...heads])).find(Boolean) ?? "HEAD";
+    const base = candidates.map((ref) => tryGit(root, ["merge-base", ref, ...heads])).find(Boolean) ?? EMPTY_TREE;
     const untracked = new Set(git(root, ["ls-files", "--others", "--exclude-standard"]).split("\n").filter(Boolean).map((f) => resolve(root, f)));
     const ranges = new Map();
     let current = null;
