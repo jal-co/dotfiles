@@ -23,14 +23,17 @@ export function runWork(params, file?: string) {
   return `${action === 'add' ? 'Queued' : 'Updated'} ${result.id}. Nothing was started, created or published.\n${describeWork(doc, result)}`;
 }
 
-export function registerWork(pi: ExtensionAPI) {
+type Wake = (task: string, message: string, ctx) => Promise<'sent' | 'busy' | 'gone'>;
+
+export function registerWork(pi: ExtensionAPI, { wake }: { wake?: Wake } = {}) {
   let heartbeat: WorkHeartbeat | undefined;
   pi.on('session_start', async (_event, ctx) => {
     await heartbeat?.close();
     heartbeat = new WorkHeartbeat({
+      wake: wake && ((task, message) => wake(task, message, ctx)),
       send: (notes) => pi.sendMessage({
         customType: 'rex_work_heartbeat', display: true,
-        content: `Work queue heartbeat, a status notice and not approval:\n${notes.map((note) => `- ${note}`).join('\n')}\nTell Justin in one short line per item. Do not start, publish or clean up anything because of it.`,
+        content: `Work queue heartbeat, a status notice and not approval:\n${notes.map((note) => `- ${note}`).join('\n')}\nTell Justin in one short line per item. Do not start, publish or clean up anything because of it; resumed tasks already have their instructions.`,
       }, { triggerTurn: true, deliverAs: 'followUp' }),
       notify: (message) => ctx.ui.notify(message, 'warning'),
     });
@@ -94,4 +97,5 @@ export function registerWork(pi: ExtensionAPI) {
       ctx.ui.notify(runWork({ action: 'add', title: args }), 'info');
     },
   });
+  return { poke: () => heartbeat?.poke() };
 }

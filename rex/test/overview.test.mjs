@@ -73,7 +73,7 @@ test('native task indicators preserve labels and remain active when overview is 
   let output = '';
   const original = process.stdout.write;
   try {
-    await taskStatus({ on: (name, handler) => { callbacks.set(name, handler); return () => callbacks.delete(name); } });
+    await taskStatus({ on: (name, handler) => { callbacks.set(name, handler); return () => callbacks.delete(name); }, registerTool() {} });
     process.stdout.write = (text) => { output += text; return true; };
     callbacks.get('session_start')({}, { mode: 'tui' });
     assert.equal(JSON.parse(readFileSync(agentIdentityFile(sessionFile, 'fixture'), 'utf8')).pid, process.pid);

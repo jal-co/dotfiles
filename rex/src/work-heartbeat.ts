@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import { isConnectivityError } from './pull-request-watcher.ts';
 import { cleanText } from './tasks.ts';
 import { changeWork, isClosed, readWork, recordRelease, updateWork, workFile, workStatus } from './work.ts';
+import { dueWakes, markWoken } from './goals.ts';
 
 const exec = promisify(execFile);
 const PR = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)$/;
@@ -206,7 +207,20 @@ function apply(doc, facts, at) {
   return notes;
 }
 
-export async function beat({ file = workFile(), run = command, now = Date.now(), searched = new Map() } = {}) {
+async function wakeWaiters(file, wake, notes, errors) {
+  for (const due of dueWakes(readWork(file))) {
+    let outcome;
+    try { outcome = await wake(due.task, due.text); } catch (error) { errors.push(`waking ${due.task}: ${reason(error)}`); continue; }
+    if (outcome === 'busy') continue;
+    updateWork((doc) => markWoken(doc, due.marks), file);
+    const ids = Object.keys(due.marks).join(', ');
+    notes.push(outcome === 'sent'
+      ? `${ids} no longer wait on anything; resumed task ${due.task}.`
+      : `${ids} no longer wait on anything, but task ${due.task} is not running, so nobody was resumed.`);
+  }
+}
+
+export async function beat({ file = workFile(), run = command, now = Date.now(), searched = new Map(), wake = undefined } = {}) {
   const at = new Date(now).toISOString();
   const errors = [];
   const notes = [];
@@ -214,12 +228,13 @@ export async function beat({ file = workFile(), run = command, now = Date.now(),
   if (fixFacts.length) notes.push(...updateWork((doc) => apply(doc, fixFacts, at), file).result);
   const batchFacts = await checkBatches(readWork(file), { run, errors });
   if (batchFacts.length) notes.push(...updateWork((doc) => apply(doc, batchFacts, at), file).result);
+  if (wake) await wakeWaiters(file, wake, notes, errors);
   return { notes, errors };
 }
 
 export class WorkHeartbeat {
-  constructor({ send, notify, run = command, file = workFile(), interval = 600_000 }) {
-    Object.assign(this, { send, notify, run, file, interval, searched: new Map(), reported: new Set() });
+  constructor({ send, notify, run = command, file = workFile(), interval = 600_000, wake = undefined }) {
+    Object.assign(this, { send, notify, run, file, interval, wake, searched: new Map(), reported: new Set() });
   }
   start() {
     this.timer = setInterval(() => { void this.tick(); }, this.interval);
@@ -235,7 +250,7 @@ export class WorkHeartbeat {
     if (this.closed || this.running) return this.running;
     this.running = (async () => {
       try {
-        const { notes, errors } = await beat({ file: this.file, run: this.run, searched: this.searched });
+        const { notes, errors } = await beat({ file: this.file, run: this.run, searched: this.searched, wake: this.wake });
         if (notes.length && !this.closed) this.send(notes);
         for (const error of errors) {
           if (this.reported.has(error) || isConnectivityError(error)) continue;

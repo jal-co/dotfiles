@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { readModules } from './module-config.ts';
+import { registerSibling } from './sibling.ts';
 import { processBirth, processCommand, writeAgentIdentity } from './tasks.ts';
 
 type Status = 'idle' | 'working' | 'blocked' | 'done' | 'error';
@@ -116,4 +117,6 @@ export default async function rexTask(pi: ExtensionAPI) {
     if (globalThis.rexNativeStatusCleanup === close) globalThis.rexNativeStatusCleanup = undefined;
   };
   globalThis.rexNativeStatusCleanup = close;
+  if (process.env.PI_SUBAGENT_ID) registerSibling(pi, process.env.PI_SUBAGENT_ID);
 }
+

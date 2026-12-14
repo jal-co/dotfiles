@@ -19,6 +19,7 @@ import { forwardRequest, RequestInbox, requestRoot } from './requests.ts';
 import { workerIdle } from './hosts.ts';
 import { cleanupTask, forceCleanupTask } from './cleanup.ts';
 import { registerWork } from './work-tool.ts';
+import { handleSibling, liveTask } from './goals.ts';
 import rexTask from './task.ts';
 import { claimRemoteEvents, finishRemoteEvent, forwardOrSend, linkStatus, loadHosts, remoteEventText, remoteSnapshot, selfName, workerConnected } from './hosts.ts';
 
@@ -50,7 +51,19 @@ export default async function rexAgents(pi: ExtensionAPI) {
       return done.ok && worktrees.records().some((record) => record.path === row.checkout && record.removed) ? done.text : undefined;
     },
   });
-  registerWork(pi);
+  // Delivers a message to a task's agent without a model turn, wherever its coordinator runs.
+  const toTask = async (name, message, ctx): Promise<'sent' | 'busy' | 'gone'> => {
+    const task = liveTask(new TaskStore().list(), ctx.cwd, name);
+    if (!task || task.stashed || task.completed || recovery?.probe({ ...task }).state === 'crashed') return 'gone';
+    const id = task.logicalId ?? task.id;
+    try {
+      if (recovery?.elsewhere({ id })) return (await forwardRequest({ origin: ctx.cwd, action: 'send', params: { id, message } })).ok ? 'sent' : 'busy';
+      return (await callTool('subagent_send', { id, message }, ctx)).details?.error ? 'busy' : 'sent';
+    } catch {
+      return 'busy';
+    }
+  };
+  const work = registerWork(pi, { wake: toTask });
   const history = new TaskHistory();
   pi.registerTool({
     name: 'rex_task_history', label: 'Task history',
@@ -491,6 +504,11 @@ export default async function rexAgents(pi: ExtensionAPI) {
       origin: ctx.cwd,
       elsewhere: (id) => Boolean(id && recovery?.elsewhere({ id })),
       run: async (name, params) => {
+        if (name === 'sibling') {
+          const done = await handleSibling(params, { tasks: new TaskStore().list(), origin: ctx.cwd, deliver: (to, message) => toTask(to, message, ctx), poke: work.poke });
+          pi.sendMessage({ customType: 'rex_sibling', display: true, content: `Sibling ${params.kind} from task ${new TaskStore().list().find((row) => row.id === params.from)?.name ?? params.from}${params.to ? ` to ${params.to}` : ` on ${params.pr}`}: ${done.text}` }, { deliverAs: 'nextTurn' });
+          return done;
+        }
         if (name === 'message') {
           pi.sendUserMessage(params.message, { deliverAs: 'followUp' });
           return { ok: true, text: 'Sent to the coordinator.' };

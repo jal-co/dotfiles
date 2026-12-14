@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSyn
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { cleanText, TaskStore } from './tasks.ts';
+import { parseSibling } from './goals.ts';
 
 export const requestRoot = () => process.env.REX_REQUEST_ROOT ?? join(homedir(), '.rex', 'requests');
 export const REQUEST_TTL = 60_000;
@@ -71,6 +72,7 @@ export function parseRequest(request, { now = Date.now(), tasks = () => new Task
     if (!/^[a-zA-Z0-9-]+$/.test(params.id ?? '')) throw new Error('Invalid task ID');
     return { tool: 'subagent_send', params: { id: params.id, message: text(params.message, 20_000) } };
   }
+  if (request.action === 'sibling') return { tool: 'sibling', params: parseSibling(params) };
   if (request.action === 'message') return { tool: 'message', params: { message: text(params.message, 20_000) } };
   if (request.action === 'resume') {
     const task = tasks().find((row) => row.originCwd === request.origin && (row.id === params.id || row.logicalId === params.id));
