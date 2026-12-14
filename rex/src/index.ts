@@ -24,6 +24,7 @@ import { registerWork } from './work-tool.ts';
 import { goalSessionFor, handleSibling, liveTask, sendOutcome } from './goals.ts';
 import { logFriction, updateWork } from './work.ts';
 import { BUSY, flushFollowUps, pendingFollowUps, queueFollowUp } from './outbox.ts';
+import { reviveOwner } from './revive.ts';
 import rexTask from './task.ts';
 import { claimRemoteEvents, finishRemoteEvent, forwardOrSend, linkStatus, loadHosts, remoteEventText, remoteSnapshot, selfName, workerConnected } from './hosts.ts';
 
@@ -56,8 +57,21 @@ export default async function rexAgents(pi: ExtensionAPI) {
     },
     deliver: async (row, message, ctx) => {
       const outcome = await toTask(row.name, message, ctx);
-      if (outcome === 'gone') noteFriction('stale', row.name, `PR feedback on ${row.url} had no running agent to go to`);
-      return outcome;
+      if (outcome !== 'gone') return outcome;
+      const attempt = (name, params) => callTool(name, params, ctx).then((result) => ({ ok: !result.details?.error, text: toolText(result) }), (error) => ({ ok: false, text: String(error?.message ?? error) }));
+      const revived = await reviveOwner({
+        row, message, exists: existsSync, queue: queueFollowUp,
+        records: new TaskStore().list().filter((record) => record.originCwd === ctx.cwd),
+        probe: (record) => recovery?.probe({ ...record }).state,
+        resume: (record) => attempt('subagent_resume', { sessionPath: record.sessionFile, name: record.name }),
+        launch: (params) => attempt('subagent', { ...params, persistent: true, interactive: true, model: 'task:coding', thinking: 'medium' }),
+      });
+      if (revived.ok) {
+        pi.sendMessage({ customType: 'rex_pr_revived', display: true, content: `New feedback on ${row.url}: ${revived.text}.` }, { triggerTurn: false });
+        return 'sent';
+      }
+      noteFriction('stale', row.name, `PR feedback on ${row.url} had no running agent, and ${revived.text}`);
+      return 'gone';
     },
   });
   // Delivers a message to a task's agent without a model turn, wherever its coordinator runs.
