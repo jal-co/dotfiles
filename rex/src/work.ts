@@ -88,7 +88,7 @@ export function validateWork(doc) {
   if (doc.friction !== undefined) {
     if (!Array.isArray(doc.friction)) fail('Friction log must be a list.');
     for (const row of doc.friction) {
-      if (!FRICTION.includes(row?.kind) || typeof row.at !== 'string' || (row.reviewed !== undefined && row.reviewed !== true)) fail('Friction log has an invalid entry.');
+      if (!FRICTION.includes(row?.kind) || Number.isNaN(Date.parse(row.at)) || (row.reviewed !== undefined && row.reviewed !== true)) fail('Friction log has an invalid entry.');
       text(row.text, 500, 'Friction');
       if (row.task !== undefined) text(row.task, 100, 'Friction task');
     }
@@ -233,7 +233,8 @@ export function changeWork(doc, id, changes, now = new Date().toISOString()) {
 // Coordination friction: a task blocked on a relay, stale state, or Justin interrupted for a non-question.
 export function logFriction(doc, { kind, text: what, task }, now = new Date().toISOString()) {
   if (!FRICTION.includes(kind)) fail(`Friction kind must be one of ${FRICTION.join(', ')}.`);
-  const row = { kind, text: text(what, 500, 'Friction'), at: now, ...(cleanText(task) ? { task: text(task, 100, 'Friction task') } : {}) };
+  const row = { kind, text: text(what, 500, 'Friction'), at: now };
+  if (cleanText(task)) row.task = text(task, 100, 'Friction task');
   doc.friction = [...(doc.friction ?? []), row].slice(-FRICTION_KEPT);
   return row;
 }
