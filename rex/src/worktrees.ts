@@ -53,6 +53,11 @@ export function withinHead(path, oid) {
   }
 }
 
+// Commits that exist on no remote branch would be lost with the checkout. Unknown counts as unpushed.
+export function unpushed(path) {
+  try { return git(path, ['rev-list', '--max-count=1', 'HEAD', '--not', '--remotes']).trim() !== ''; } catch { return true; }
+}
+
 export function discardCheckout(repo, path, trash = join(homedir(), '.rex', 'trash')) {
   const common = realpathSync(git(repo, ['rev-parse', '--path-format=absolute', '--git-common-dir']).trim());
   const pointer = /^gitdir: (.+)$/m.exec(readFileSync(join(path, '.git'), 'utf8'))?.[1]?.trim();

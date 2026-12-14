@@ -605,3 +605,23 @@ test('a green draft nudges its owner to mark it ready, and an approved green PR 
   assert.equal(f.store.list('/coordinator')[0].stage, 'review');
   assert.match(sent.at(-1), /merge conflict with main/);
 });
+
+test('a merged PR whose cleanup was deferred is cleaned up on a later sweep once it is safe', async (context) => {
+  context.mock.timers.enable({ apis: ['Date'] });
+  const f = fixture();
+  let safe = false;
+  const watcher = new PullRequestWatcher({ ...f.options, autoClean: async () => (safe ? 'Stopped. Removed.' : undefined) });
+  context.after(() => watcher.close());
+  f.pr.state = 'MERGED'; f.pr.mergedAt = 'now';
+  await watcher.tick();
+  assert.equal(f.messages.at(-1).customType, 'rex_pr_merged');
+  assert.equal(f.store.list('/coordinator')[0].cleanup, 'pending');
+  await watcher.tick();
+  assert.equal(f.messages.length, 1, 'nothing while it is not safe');
+  safe = true;
+  await watcher.tick();
+  assert.equal(f.store.list('/coordinator')[0].cleanup, 'removed');
+  assert.match(f.messages.at(-1).content, /^Cleaned up fixture now that its merged PR \S+ is safe to remove: Stopped\. Removed\.$/);
+  await watcher.tick();
+  assert.equal(f.messages.length, 2);
+});

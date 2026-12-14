@@ -1,6 +1,25 @@
+import { execFile } from 'node:child_process';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { TaskStore } from './tasks.ts';
 
-export async function cleanupTask({ id, checkout, preserve }, { store = new TaskStore(), stop, exited, checkouts, remove, reconcile, timeout = 30_000, pause = 500 }) {
+// rex-run dev servers registered from inside a checkout.
+export function runsIn(checkout, dir = process.env.REX_RUNS_DIR ?? join(homedir(), '.local/state/rex-runs')) {
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir).filter((name) => name.endsWith('.json')).flatMap((name) => {
+    try {
+      const run = JSON.parse(readFileSync(join(dir, name), 'utf8'));
+      return run.cwd === checkout || String(run.cwd).startsWith(`${checkout}/`) ? [run] : [];
+    } catch { return []; }
+  });
+}
+
+const rexRun = async (verb, id) => { await promisify(execFile)(fileURLToPath(new URL('../bin/rex-run', import.meta.url)), [verb, id], { timeout: 30_000 }); };
+
+export async function cleanupTask({ id, checkout, preserve }, { store = new TaskStore(), stop, exited, checkouts, remove, reconcile, timeout = 30_000, pause = 500, runs = runsIn, devServer = rexRun }) {
   const steps = [];
   const task = store.list().find((row) => row.id === id || row.logicalId === id);
   if (task && !task.stopConfirmed) {
@@ -17,7 +36,12 @@ export async function cleanupTask({ id, checkout, preserve }, { store = new Task
     reconcile();
     return { ok: true, text: [...steps, 'Its checkout was already removed.'].join(' ') };
   }
+  // A running dev server holds the checkout open, and a registration left behind keeps its ports.
+  const servers = runs(checkout);
+  for (const run of servers.filter((row) => row.state === 'up')) await devServer('stop', run.id);
   steps.push(await remove(checkout, preserve));
+  for (const run of servers) await devServer('forget', run.id);
+  if (servers.length) steps.push(`Forgot dev server${servers.length === 1 ? '' : 's'} ${servers.map((run) => run.id).join(', ')}.`);
   return { ok: true, text: steps.join(' ') };
 }
 

@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { cleanupTask, forceCleanupTask } from '../src/cleanup.ts';
+import { cleanupTask, forceCleanupTask, runsIn } from '../src/cleanup.ts';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const store = (rows) => ({ list: () => rows });
 const deps = (overrides = {}) => {
@@ -14,7 +17,7 @@ const deps = (overrides = {}) => {
       checkouts: () => [{ path: '/w/ds-inputs' }],
       remove: async (checkout, preserve) => { calls.push(['remove', checkout, preserve]); return 'Removed.'; },
       reconcile: () => calls.push(['reconcile']),
-      timeout: 50, pause: 5,
+      timeout: 50, pause: 5, runs: () => [], devServer: async (verb, id) => calls.push([verb, id]),
       ...overrides,
     },
   };
@@ -202,4 +205,18 @@ test('repeating force cleanup is idempotent and rechecks an unconfirmed exit ins
   const confirmed = await forceCleanupTask({ id: 'run-a' }, detached.options);
   assert.equal(confirmed.outcome, 'cleaned', confirmed.text);
   assert.deepEqual(detached.store.read('run-a').forced.kept, []);
+});
+
+test('cleanup stops the checkout\'s running dev servers before removal and forgets every registration after it', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rex-runs-'));
+  writeFileSync(join(dir, 'a.json'), JSON.stringify({ id: 'a', cwd: '/w/ds-inputs/apps/web', state: 'up' }));
+  writeFileSync(join(dir, 'b.json'), JSON.stringify({ id: 'b', cwd: '/w/ds-inputs', state: 'stopped' }));
+  writeFileSync(join(dir, 'c.json'), JSON.stringify({ id: 'c', cwd: '/w/ds-inputs-2', state: 'up' }));
+  writeFileSync(join(dir, 'broken.json'), '{');
+  assert.deepEqual(runsIn('/w/ds-inputs', dir).map((run) => run.id).sort(), ['a', 'b']);
+  const { calls, deps: options } = deps({ runs: (checkout) => runsIn(checkout, dir) });
+  const result = await cleanupTask({ id: 'run-a', checkout: '/w/ds-inputs' }, options);
+  assert.equal(calls.findIndex((call) => call[0] === 'stop' && call[1] === 'a') < calls.findIndex((call) => call[0] === 'remove'), true);
+  assert.deepEqual(calls.filter((call) => call[0] === 'forget').map((call) => call[1]).sort(), ['a', 'b']);
+  assert.match(result.text, /Forgot dev servers (a, b|b, a)\.$/);
 });

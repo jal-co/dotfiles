@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync, existsSync, symlinkSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { RexWorktrees, discardCheckout, git, leaseAlive, registeredWorktrees } from '../src/worktrees.ts';
+import { RexWorktrees, discardCheckout, git, leaseAlive, registeredWorktrees, unpushed } from '../src/worktrees.ts';
 import { processBirth } from '../src/tasks.ts';
 
 function fixture(t) {
@@ -368,4 +368,18 @@ test('a checkout deleted outside Rex is forgotten only after its logs archive, k
   assert.equal(registeredWorktrees(repo).some((row) => row.path === surface.path), false);
   assert.equal(git(repo, ['rev-parse', 'feat/task']).trim(), head);
   await assert.rejects(manager.forgetMissing(surface.path, () => {}), /one exact managed checkout/);
+});
+
+test('commits on no remote count as unpushed, and an unreadable checkout does too', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'rex-unpushed-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const remote = join(root, 'remote.git');
+  const work = join(root, 'work');
+  git(root, ['init', '--bare', '-q', remote]);
+  git(root, ['clone', '-q', remote, work]);
+  git(work, ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'one']);
+  assert.equal(unpushed(work), true);
+  git(work, ['push', '-q', 'origin', 'HEAD:main']);
+  assert.equal(unpushed(work), false);
+  assert.equal(unpushed(join(root, 'missing')), true);
 });

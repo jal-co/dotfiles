@@ -230,7 +230,15 @@ export class PullRequestWatcher {
       if (now >= (state.dueAt ?? 0)) await this.sweep(state, now);
       if (this.closed) return;
       for (const row of this.store.list(this.origin)) {
-        if (row.state !== 'MERGED' || row.cleanup !== 'pending' || row.notification) continue;
+        if (row.state !== 'MERGED' || row.cleanup !== 'pending') continue;
+        // Cleanup deferred at merge time, often because the agent was still busy, is retried until it is safe.
+        if (row.notification) {
+          const cleaned = await Promise.resolve(this.autoClean?.(row)).catch(() => undefined);
+          if (!cleaned || this.closed) continue;
+          this.store.write({ ...row, cleanup: 'removed' });
+          this.send({ customType: 'rex_pr_cleaned', display: true, content: `Cleaned up ${row.name} now that its merged PR ${row.url} is safe to remove: ${cleaned}` }, { triggerTurn: false });
+          continue;
+        }
         row.notification = 'pending';
         this.store.write(row);
         const cleaned = await Promise.resolve(this.autoClean?.(row)).catch(() => undefined);
