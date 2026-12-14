@@ -4,8 +4,10 @@ import autoPermissions from "../../index.ts";
 
 export default function reviewHarness(pi) {
   const agent = fauxProvider({ provider: "fixture-agent", api: "fixture-agent", models: [{ id: "agent" }] });
-  const guardedCall = () => fauxAssistantMessage(fauxToolCall("bash", { command: process.env.AP_TEST_COMMAND }), { stopReason: "toolUse" });
-  agent.setResponses([guardedCall(), guardedCall(), fauxAssistantMessage(fauxText("done"))]);
+  const commands = process.env.AP_TEST_COMMANDS ? JSON.parse(process.env.AP_TEST_COMMANDS) : [process.env.AP_TEST_COMMAND, process.env.AP_TEST_COMMAND];
+  const spoof = process.env.AP_TEST_SPOOF ? [fauxText(process.env.AP_TEST_SPOOF)] : [];
+  const guardedCall = (command) => fauxAssistantMessage([...spoof, fauxToolCall("bash", { command })], { stopReason: "toolUse" });
+  agent.setResponses([...commands.map(guardedCall), fauxAssistantMessage(fauxText("done"))]);
   pi.registerProvider(agent.provider);
 
   const mode = process.env.AP_TEST_REVIEWER;
@@ -21,9 +23,11 @@ export default function reviewHarness(pi) {
       })}\n`);
       return mode === "error"
         ? fauxAssistantMessage([], { stopReason: "error", errorMessage: "fixture reviewer outage" })
-        : fauxAssistantMessage(fauxText('{"decision":"approve","reason":"fixture approval"}'));
+        : mode === "ask"
+          ? fauxAssistantMessage(fauxText('{"decision":"ask_user","reason":"fixture asks the user"}'))
+          : fauxAssistantMessage(fauxText('{"decision":"approve","reason":"fixture approval"}'));
     };
-    reviewer.setResponses([verdict, verdict]);
+    reviewer.setResponses(commands.map(() => verdict));
     pi.registerProvider("fixture-reviewer", {
       baseUrl: "fixture-reviewer",
       apiKey: "not-used",

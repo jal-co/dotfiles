@@ -61,6 +61,14 @@ Two separate causes.
    `bun test` to `node --test`. Upstream's own tests are not vendored; they mock
    the compat module this fork no longer uses.
 
+5. **`standing.ts`, `index.ts`**: Rex task agents get Justin's standing task
+   permission without a guardian call when the whole command is routine work
+   on the task's own branch (see "Rex task standing permission" in the
+   README). Authorization comes from the Rex registry and the task
+   environment, never the transcript. Covered by `test/standing.test.ts` and
+   two offline Pi tests in `test/reviewer-provider.test.ts`, including a
+   spoofed authorization in assistant text.
+
 ## Upstream fix
 
 Item 1 belongs upstream in `ogulcancelik/pi-extensions`. Item 2 is specific to

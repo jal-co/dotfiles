@@ -14,6 +14,7 @@ import {
   type PermissionVerdict,
   type ReviewEvidenceRecord,
 } from "./review.js";
+import { findTaskCheckout, standingApproval } from "./standing.js";
 
 const WIDGET_KEY = "auto-permissions";
 const PROJECT_CONFIG_DIR_NAME = (PiCodingAgent as { CONFIG_DIR_NAME?: string }).CONFIG_DIR_NAME ?? ".pi";
@@ -587,6 +588,10 @@ export default function autoPermissionsExtension(pi: ExtensionAPI) {
 
     const signal = ctx.signal;
     const target = { toolName: event.toolName, toolCallId: event.toolCallId };
+    if (standingApproval(command, ctx.cwd, findTaskCheckout(ctx.cwd))) {
+      showReviewDisplay(ctx, config, gate, command, target, "approved", "standing task permission", true);
+      return;
+    }
     showReviewDisplay(ctx, config, gate, command, target, "waiting");
     try {
       const verdict = await reviewCommand(

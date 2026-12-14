@@ -195,6 +195,22 @@ gh
 
 Group names come from your configured rules. A trusted group bypasses all review for that group, so use it only in projects you control.
 
+## Rex task standing permission
+
+Inside a Rex task agent (`PI_SUBAGENT_ID` is set), a guarded command skips the guardian when Rex's own registry (`~/.rex/registry`) has a record for this task (matched by its surface or name) whose checkout is the current repository, and HEAD is that record's branch. The transcript plays no part, so text in the conversation can't grant it.
+
+The command must consist only of these steps, joined by `&&`, `||`, `;` or newlines:
+
+- `git add`, `git status`, `git diff`, `git log`, and `git fetch` without a refspec
+- `git commit`, except `--amend`
+- `git push` to `origin` with only `-u`, `-q` or `-v`, targeting the task branch (`<branch>`, `HEAD`, `HEAD:<branch>`), or a bare push whose `@{push}` is `origin/<branch>`
+- `git merge` of the task's recorded base ref, with `--no-edit`, `--no-ff` or `--ff`
+- `gh pr create --draft` with title, body, base, label and fill flags, and `--head` only for the task branch
+- `gh pr ready` for the current branch
+- `cd` into the checkout
+
+Anything else goes to the guardian as usual: force pushes, refspecs or remotes for other branches, deletes, rebases, amends, other merges, reviewer requests, command substitution, variables, redirection, pipes and background jobs. Convention rules still apply first. Coordinators, non-task sessions and task checkouts without a registry record behave exactly as before.
+
 ## Failure behavior
 
 A missing reviewer model, unavailable credentials, malformed response, timeout, cancellation, or oversized review context never auto-approves a command.

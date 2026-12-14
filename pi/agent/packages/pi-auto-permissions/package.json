@@ -46,6 +46,7 @@
     "config.ts",
     "gates.ts",
     "review.ts",
+    "standing.ts",
     "README.md",
     "LICENSE",
     "PATCH.md"
