@@ -133,7 +133,9 @@ async function checkBatch(doc, batch, { run, facts, once }) {
   const info = JSON.parse(await once(`npm ${batch.package}`, () => run('npm', ['view', batch.package, 'dist-tags', 'repository', '--json'])));
   const version = [info['dist-tags']?.alpha, info['dist-tags']?.latest].filter(Boolean).sort(compareVersions).at(-1);
   const repo = githubOf(info.repository);
-  if (version && repo && batch.members.length) {
+  // A release cannot carry a PR that has not merged, so checking one before every member merged only raises false flags.
+  const merged = batch.members.length && batch.members.every((member) => doc.entries.find((entry) => entry.id === member.id)?.state === 'done');
+  if (version && repo && merged) {
     const { problem, commit, changelog } = await once(`npm ${batch.package}@${version}`, () => provenance(batch.package, version, repo, run));
     if (problem) {
       facts.push({ type: 'release', id: batch.id, version, included: [], missing: [`${problem}, so what it contains cannot be confirmed; record the release with rex_work once you have checked it`] });

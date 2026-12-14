@@ -299,3 +299,17 @@ test('batches sharing a package reuse one npm lookup and one changelog read per 
   assert.equal(state.calls.filter((call) => call.startsWith('npm view @mastra/playground-ui@')).length, 1);
   assert.equal(state.calls.filter((call) => call.startsWith('gh api')).length, 1);
 });
+
+test('a batch with a member PR still open gets no release check, so nothing is flagged for it', async (context) => {
+  const { state, file, tick } = world(context);
+  state.prs[102] = { state: 'OPEN' };
+  state.published['71.0.0-alpha.3'] = { gitHead: undefined };
+  const { notes } = await tick();
+  assert.deepEqual(notes, ['w1 Alert template card alignment: PR #101 merged, marked done.']);
+  assert.ok(!state.calls.some((call) => call.startsWith('npm view @mastra/playground-ui@')), 'no provenance or changelog check before every member merged');
+  assert.equal(findWork(readWork(file), 'w3').checked, undefined);
+  state.prs[102] = { state: 'MERGED', mergedAt: '2026-11-20T10:00:00Z', mergeCommit: { oid: 'a2' } };
+  const after = await tick();
+  assert.ok(state.calls.some((call) => call.startsWith('npm view @mastra/playground-ui@')), 'checked once every member merged');
+  assert.match(after.notes.join('\n'), /w3 Update Platform playground: missing: npm records no source commit for @mastra\/playground-ui@71\.0\.0-alpha\.3/);
+});
