@@ -4,6 +4,7 @@ import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { cleanText, TaskStore } from './tasks.ts';
 import { parseSibling } from './goals.ts';
+import { parseTeardown } from './teardown.ts';
 
 export const requestRoot = () => process.env.REX_REQUEST_ROOT ?? join(homedir(), '.rex', 'requests');
 export const REQUEST_TTL = 60_000;
@@ -73,6 +74,7 @@ export function parseRequest(request, { now = Date.now(), tasks = () => new Task
     return { tool: 'subagent_send', params: { id: params.id, message: text(params.message, 20_000) } };
   }
   if (request.action === 'sibling') return { tool: 'sibling', params: parseSibling(params) };
+  if (request.action === 'teardown') return { tool: 'teardown', params: parseTeardown(params) };
   if (request.action === 'message') return { tool: 'message', params: { message: text(params.message, 20_000) } };
   if (request.action === 'resume') {
     const task = tasks().find((row) => row.originCwd === request.origin && (row.id === params.id || row.logicalId === params.id));
@@ -116,7 +118,7 @@ export function parseRequest(request, { now = Date.now(), tasks = () => new Task
 export function duplicateKey({ tool, params }) {
   if (tool === 'cleanup' || (tool === 'force_cleanup' && params.checkout)) return `cleanup:${params.checkout}`;
   if (tool === 'force_cleanup') return `task:${params.id}`;
-  if (['subagent_stop', 'subagent_resume', 'stash'].includes(tool)) return `task:${params.id ?? params.sessionPath}`;
+  if (['subagent_stop', 'subagent_resume', 'stash', 'teardown'].includes(tool)) return `task:${params.id ?? params.sessionPath}`;
   if (tool === 'subagent') return `launch:${params.name}`;
   return undefined;
 }

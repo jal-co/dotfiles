@@ -19,7 +19,8 @@ import { TaskHistory } from './history.ts';
 import { RexRecovery } from './recovery.ts';
 import { forwardRequest, RequestInbox, requestRoot } from './requests.ts';
 import { workerIdle } from './hosts.ts';
-import { cleanupTask, forceCleanupTask } from './cleanup.ts';
+import { cleanupTask, forceCleanupTask, rexRun, runsIn } from './cleanup.ts';
+import { listTeardowns, quietDuringTeardown, receiveTeardown, runTeardown, teardownMessage, writeTeardown } from './teardown.ts';
 import { registerWork } from './work-tool.ts';
 import { goalSessionFor, handleSibling, liveTask, sendOutcome } from './goals.ts';
 import { logFriction, updateWork } from './work.ts';
@@ -268,6 +269,27 @@ export default async function rexAgents(pi: ExtensionAPI) {
     reconcile: () => pullRequests.reconcileCleanup(worktrees.records()),
     remove: (target, preserve) => removeApproved(target, preserve, ctx),
   });
+  // One teardown at a time, and each posts its outcome once, even after a reload replays it.
+  let teardowns = Promise.resolve();
+  const finishTeardown = (id, ctx) => {
+    teardowns = teardowns.then(async () => {
+      const record = await runTeardown(id, {
+        stop: (task) => stopTask(task, ctx),
+        exited: taskExited,
+        checkouts: () => worktrees.records(),
+        dirty: (path) => uncommitted(path).length > 0,
+        unpushed,
+        remove: (target) => removeApproved(target, false, ctx),
+        runs: runsIn,
+        devServer: rexRun,
+      });
+      pullRequests.reconcileCleanup(worktrees.records());
+      if (record.notified) return;
+      pi.sendMessage({ customType: 'rex_task_teardown', display: true, content: teardownMessage(record) }, { deliverAs: 'nextTurn' });
+      writeTeardown({ ...record, notified: Date.now() });
+    }).catch(reportModuleError);
+    return teardowns;
+  };
   const forceCleanup = (params, ctx) => {
     if (!recovery) throw new Error('Rex task recovery is disabled, so task processes cannot be checked; nothing was cleaned up.');
     const active = recovery;
@@ -417,7 +439,8 @@ export default async function rexAgents(pi: ExtensionAPI) {
     sendMessage(message, options) {
       worktrees.release(message);
       try { recovery?.message(message); } catch (error) { reportModuleError(error); }
-      deliver(routineResult(message) ? { ...message, display: false } : message, options);
+      if (quietDuringTeardown(message)) deliver({ ...message, display: false }, { ...options, triggerTurn: false });
+      else deliver(routineResult(message) ? { ...message, display: false } : message, options);
     },
     registerTool(tool) {
       const description = tool.name === 'subagent'
@@ -636,6 +659,11 @@ export default async function rexAgents(pi: ExtensionAPI) {
           if (params.kind !== 'status') pi.sendMessage({ customType: 'rex_sibling', display: false, content: `Sibling ${params.kind} from task ${from}${params.to ? ` to ${params.to}` : params.pr ? ` on ${params.pr}` : ''}: ${done.text}` }, { deliverAs: 'nextTurn' });
           return done;
         }
+        if (name === 'teardown') {
+          const done = receiveTeardown(params, { tasks: new TaskStore().list(), origin: ctx.cwd });
+          if (done.outcome === 'received') void finishTeardown(done.task.id, ctx);
+          return { ok: done.ok, outcome: done.outcome, text: done.text };
+        }
         if (name === 'message') {
           pi.sendUserMessage(params.message, { deliverAs: 'followUp' });
           return { ok: true, text: 'Sent to the coordinator.' };
@@ -671,6 +699,8 @@ export default async function rexAgents(pi: ExtensionAPI) {
     if (globalThis[slot] !== inbox) void globalThis[slot]?.close();
     globalThis[slot] = inbox;
     inbox.start();
+    // A teardown cut short by a reload finishes here; one already reported is not run or posted again.
+    for (const row of listTeardowns()) if (row.origin === ctx.cwd && !row.notified && !recovery?.elsewhere({ id: row.id })) void finishTeardown(row.id, ctx);
     let badges = { at: 0, byName: new Map() };
     hostState.taskBadge = (name) => {
       if (Date.now() - badges.at > 30_000) {

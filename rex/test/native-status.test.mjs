@@ -192,7 +192,7 @@ test('managed launch entries register once and never load coordinator tools', as
   const loaded = await loadExtensions([join(root, '../pi/agent/extensions/rex-task.ts'), join(root, 'src/index.ts'), join(root, 'src/task.ts')], root);
   assert.deepEqual(loaded.errors, []);
   assert.equal(loaded.extensions.flatMap((extension) => extension.handlers.get('tool_execution_start') ?? []).length, 1);
-  assert.deepEqual(loaded.extensions.flatMap((extension) => [...extension.tools.keys()]), ['rex_sibling'], 'a task agent gets only its sibling tool');
+  assert.deepEqual(loaded.extensions.flatMap((extension) => [...extension.tools.keys()]), ['rex_sibling', 'rex_task_teardown'], 'a task agent gets only its sibling and teardown tools');
   for (const extension of loaded.extensions) {
     for (const handler of extension.handlers.get('session_start') ?? []) await handler({}, f.ctx);
     for (const handler of extension.handlers.get('session_shutdown') ?? []) await handler({ reason: 'quit' }, f.ctx);

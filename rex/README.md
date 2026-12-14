@@ -439,6 +439,10 @@ For the agents another live coordinator still hosts, you can still ask any coord
 
 It never forces, never deletes a branch and never touches dirty, unpushed, unmerged or running work.
 
+### Tearing down a task from its own tab
+
+Telling a task "clean this up" or "close this session" makes its agent call `rex_task_teardown` with a final report. You confirm in that tab; a request to clean up code, a finished task, review feedback or a sibling request never does this. The request goes through the request inbox to the coordinator that runs the agent, which stores the report in `~/.rex/teardowns/<task>.json` before stopping anything and answers the task. Once the task's turn ends, the coordinator stops the agent (closing only its tab), stops its `rex-run` dev servers and removes its checkout through `worktree_remove`, which archives the logs, when the checkout is the task's managed one, clean and fully pushed. Uncommitted or unpushed work, a refused removal or an agent that will not stop keeps the checkout and is named in the outcome. Companion checkouts are removed only when Rex manages them for that task; raw `git worktree` companions are named and kept. The coordinator posts one `rex_task_teardown` message with the outcome and the report, and hides the host's stop and completion notices for that task. A repeated request answers "already handed off" or "already torn down", and a coordinator reload finishes an interrupted teardown without running or posting it twice. Branches are always kept.
+
 ### Stashed tasks
 
 Stashing sets a task aside without losing anything. `z` in the command center, or asking the coordinator to "stash X", calls `rex_task_stash`: it marks the task record in `~/.rex/tasks` as stashed and runs the normal `subagent_stop`, so the agent exits gracefully and its tab closes once the exit is confirmed. The Pi session, branch, checkout and uncommitted work stay; nothing is committed, pushed or removed. The task no longer holds an agent slot or a checkout lease. If the stop request fails, the stash mark is cleared again.

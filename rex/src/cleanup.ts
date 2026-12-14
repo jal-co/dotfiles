@@ -17,7 +17,7 @@ export function runsIn(checkout, dir = process.env.REX_RUNS_DIR ?? join(homedir(
   });
 }
 
-const rexRun = async (verb, id) => { await promisify(execFile)(fileURLToPath(new URL('../bin/rex-run', import.meta.url)), [verb, id], { timeout: 30_000 }); };
+export const rexRun = async (verb, id) => { await promisify(execFile)(fileURLToPath(new URL('../bin/rex-run', import.meta.url)), [verb, id], { timeout: 30_000 }); };
 
 export async function cleanupTask({ id, checkout, preserve }, { store = new TaskStore(), stop, exited, checkouts, remove, reconcile, timeout = 30_000, pause = 500, runs = runsIn, devServer = rexRun }) {
   const steps = [];
