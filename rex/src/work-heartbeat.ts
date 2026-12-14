@@ -207,8 +207,13 @@ function apply(doc, facts, at) {
   return notes;
 }
 
-async function wakeWaiters(file, wake, notes, errors) {
-  for (const due of dueWakes(readWork(file))) {
+async function wakeWaiters(file, wake, notes, errors, decisions) {
+  const { wakes, unblocked } = dueWakes(readWork(file));
+  if (unblocked.length) {
+    updateWork((doc) => { for (const row of unblocked) markWoken(doc, row.marks); }, file);
+    decisions.push(...unblocked.map((row) => row.note));
+  }
+  for (const due of wakes) {
     let outcome;
     try { outcome = await wake(due.task, due.text); } catch (error) { errors.push(`waking ${due.task}: ${reason(error)}`); continue; }
     if (outcome === 'busy') continue;
@@ -265,8 +270,8 @@ export async function beat({ file = workFile(), run = command, now = Date.now(),
   if (fixFacts.length) notes.push(...updateWork((doc) => apply(doc, fixFacts, at), file).result);
   const batchFacts = await checkBatches(readWork(file), { run, errors });
   if (batchFacts.length) notes.push(...updateWork((doc) => apply(doc, batchFacts, at), file).result);
-  if (wake) await wakeWaiters(file, wake, notes, errors);
   const decisions = [];
+  if (wake) await wakeWaiters(file, wake, notes, errors, decisions);
   if (organizer) await tidyGoals(file, organizer, notes, decisions, now);
   const friction = frictionDue(readWork(file), now) && updateWork((doc) => frictionDue(doc, now), file).result;
   return { notes, errors, friction, decisions };

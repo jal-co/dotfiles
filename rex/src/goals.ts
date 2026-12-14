@@ -88,7 +88,12 @@ export async function handleSibling(params, { tasks, origin, deliver, file = wor
       // Lands before the first fix waiting on it, so the plan stays in landing order.
       goal.members.splice(goal.members.findIndex((member) => member.id === waiting[0].id), 0, { id: target.id });
     }
-    for (const fix of waiting) if (fix.id !== target.id) changeWork(current, fix.id, { dependsOn: [target.id] });
+    for (const fix of waiting) {
+      if (fix.id === target.id) continue;
+      changeWork(current, fix.id, { dependsOn: [target.id] });
+      // Only a wait the task declared itself wakes it; a dependency the coordinator planned does not.
+      fix.waiting = true;
+    }
     return { target, waiting: waiting.map((fix) => fix.id) };
   }, file);
   poke();
@@ -102,28 +107,38 @@ export const sendOutcome = (error) => (/rejected-busy|still working on it|picked
 const signature = (entry) => [...entry.dependsOn].sort().join(' ');
 
 // Open fixes whose dependencies all landed since their task was last told, grouped by task.
+// Fixes whose dependencies all landed since their task last heard. A task that declared the wait is resumed;
+// for a dependency the coordinator planned, the task may already have done the work, so only the coordinator is told.
 export function dueWakes(doc) {
   const byTask = new Map();
+  const unblocked = [];
   for (const entry of doc.entries) {
     if (entry.kind !== 'fix' || isClosed(entry) || !entry.links.task || !entry.dependsOn.length) continue;
     if (entry.woke === signature(entry) || blockers(doc, entry).length) continue;
+    if (!entry.waiting) { unblocked.push(entry); continue; }
     const landed = entry.dependsOn.map((id) => findWork(doc, id)).map((dep) => `${dep.id} ${dep.title}${dep.links.pr ? ` (${dep.links.pr})` : ''}`);
     const row = byTask.get(entry.links.task) ?? { task: entry.links.task, marks: {}, lines: [] };
     row.marks[entry.id] = signature(entry);
     row.lines.push(`${entry.id} ${entry.title}: ${landed.join('; ')} landed.`);
     byTask.set(entry.links.task, row);
   }
-  return [...byTask.values()].map(({ task, marks, lines }) => ({
+  const wakes = [...byTask.values()].map(({ task, marks, lines }) => ({
     task, marks,
     text: `What you were waiting on has landed:\n${lines.join('\n')}\nContinue that work now. ${STANDING_PERMISSIONS}`,
   }));
+  return { wakes, unblocked: unblocked.map((entry) => ({
+    marks: { [entry.id]: signature(entry) },
+    note: `${entry.id} ${entry.title} is unblocked: ${entry.dependsOn.join(', ')} landed. ${entry.links.task} was not waiting on it, so it was not woken; mark ${entry.id} done if ${entry.links.task} already finished it, otherwise hand it over.`,
+  })) };
 }
 
 // Records the dependency set that was announced, so a dependency added meanwhile still wakes the task later.
 export function markWoken(doc, marks) {
   for (const [id, woke] of Object.entries(marks)) {
     const entry = doc.entries.find((row) => row.id === id);
-    if (entry) entry.woke = woke;
+    if (!entry) continue;
+    entry.woke = woke;
+    delete entry.waiting;
   }
 }
 

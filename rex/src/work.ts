@@ -50,6 +50,7 @@ export function validateWork(doc) {
     }
     if (entry.flag !== undefined) text(entry.flag.text, 500, `${entry.id} flag`);
     for (const field of ['quiet', 'cleanup']) if (entry[field] !== undefined) text(entry[field], 500, `${entry.id} ${field}`);
+    if (![undefined, true].includes(entry.waiting)) fail(`${entry.id} has an invalid waiting flag.`);
     if (entry.log !== undefined && !(entry.kind === 'goal' && Array.isArray(entry.log) && entry.log.every((row) => !Number.isNaN(Date.parse(row?.at)) && text(row.text, 500, `${entry.id} log`)))) fail(`${entry.id} has an invalid changelog.`);
     if (entry.dismissed !== undefined && !(Array.isArray(entry.dismissed) && entry.dismissed.every((url) => LINKS.pr.test(url)))) fail(`${entry.id} has invalid dismissed flags.`);
     if (entry.merged !== undefined && !Number.isSafeInteger(entry.merged.number)) fail(`${entry.id} has invalid merge evidence.`);

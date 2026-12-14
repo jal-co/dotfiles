@@ -83,6 +83,7 @@ test('a wait on an untracked PR adds it to the goal before the waiter and depend
   let doc = readWork(file);
   assert.deepEqual(findWork(doc, 'w1').members.map((member) => member.id), ['w2', 'w7', 'w3']);
   assert.deepEqual(findWork(doc, 'w3').dependsOn, ['w7']);
+  assert.equal(findWork(doc, 'w3').waiting, true, 'the task declared this wait, so it is woken when it lands');
   assert.equal(findWork(doc, 'w7').title, 'PR #7081 lands');
   await sibling({ from: 'b', kind: 'wait', pr: PR7081 });
   await sibling({ from: 'b', kind: 'wait', pr: PR7000 });
@@ -94,7 +95,8 @@ test('a wait on an untracked PR adds it to the goal before the waiter and depend
 
 test('a landed dependency resumes its waiting task once, retries a busy one and reports a gone one', async (context) => {
   const { file } = world(context);
-  updateWork((doc) => changeWork(doc, 'w3', { dependsOn: ['w2'] }), file);
+  // As rex_sibling wait leaves it: the task itself declared the wait.
+  updateWork((doc) => { changeWork(doc, 'w3', { dependsOn: ['w2'] }); findWork(doc, 'w3').waiting = true; }, file);
   const prs = { 7000: { state: 'OPEN' } };
   const run = async (command, args) => {
     if (command === 'gh' && args[1] === 'view') return JSON.stringify(prs[args[2]]);
@@ -116,11 +118,24 @@ test('a landed dependency resumes its waiting task once, retries a busy one and 
   assert.deepEqual((await tick()).notes, ['w3 no longer wait on anything; resumed task slack-identity-api.']);
   assert.deepEqual((await tick()).notes, []);
   assert.equal(woken.length, 2, 'a resumed task is not told twice');
-  updateWork((doc) => { addWork(doc, { title: 'Core release', state: 'done' }); changeWork(doc, 'w3', { dependsOn: ['w7'] }); }, file);
+  assert.equal(findWork(readWork(file), 'w3').waiting, undefined, 'a wake answers the wait');
+  updateWork((doc) => { addWork(doc, { title: 'Core release', state: 'done' }); changeWork(doc, 'w3', { dependsOn: ['w7'] }); findWork(doc, 'w3').waiting = true; }, file);
   outcome = 'gone';
   assert.deepEqual((await tick()).notes, ['w3 no longer wait on anything, but task slack-identity-api is not running, so nobody was resumed.']);
   assert.deepEqual(openFriction(readWork(file)).map((row) => [row.kind, row.task, row.text]), [['stale', 'slack-identity-api', 'w3 could resume, but task slack-identity-api was not running']]);
-  assert.equal(dueWakes(readWork(file)).length, 0);
+  assert.deepEqual(dueWakes(readWork(file)), { wakes: [], unblocked: [] });
+});
+
+test('a dependency the coordinator planned tells the coordinator once instead of waking a task that may have finished', async (context) => {
+  const { file } = world(context);
+  updateWork((doc) => { changeWork(doc, 'w3', { dependsOn: ['w2'] }); changeWork(doc, 'w2', { pr: '' }); }, file);
+  const woken = [];
+  const tick = () => beat({ file, run: async () => '[]', wake: async (task) => { woken.push(task); return 'sent'; }, now: Date.parse('2026-12-14T15:00:00Z') });
+  assert.deepEqual((await tick()).notes, []);
+  updateWork((doc) => changeWork(doc, 'w2', { state: 'done' }), file);
+  assert.deepEqual((await tick()).decisions, ['w3 Attribute runs is unblocked: w2 landed. slack-identity-api was not waiting on it, so it was not woken; mark w3 done if slack-identity-api already finished it, otherwise hand it over.']);
+  assert.deepEqual((await tick()).decisions, [], 'said once');
+  assert.deepEqual(woken, []);
 });
 
 test('a task agent\'s rex_sibling call travels through the request inbox to the coordinator and back', async (context) => {
