@@ -21,6 +21,7 @@ import { cleanupTask, forceCleanupTask } from './cleanup.ts';
 import { registerWork } from './work-tool.ts';
 import { handleSibling, liveTask, sendOutcome } from './goals.ts';
 import { logFriction, updateWork } from './work.ts';
+import { BUSY, flushFollowUps, queueFollowUp } from './outbox.ts';
 import rexTask from './task.ts';
 import { claimRemoteEvents, finishRemoteEvent, forwardOrSend, linkStatus, loadHosts, remoteEventText, remoteSnapshot, selfName, workerConnected } from './hosts.ts';
 
@@ -359,7 +360,7 @@ export default async function rexAgents(pi: ExtensionAPI) {
         : tool.name === 'subagent_stop'
           ? 'Gracefully stop a persistent specialist and close its tab. When the recorded agent process is confirmed gone (start time and command line no longer match), retire the task instead: clear its binding and lease and free its capacity, even if it was never reattached. Logs and checkouts stay. A program Rex restarted in that tab after a reboot is not the task agent and ends with the tab. Live or unverifiable task agents are never retired.'
           : tool.name === 'subagent_send'
-            ? `${tool.description.replaceAll('Herdr', 'Rex').replaceAll('herdr', 'Rex')} A specialist that is mid-turn accepts one queued follow-up, delivered when its current turn ends; a second is rejected.`
+            ? `${tool.description.replaceAll('Herdr', 'Rex').replaceAll('herdr', 'Rex')} A specialist that is mid-turn accepts one queued follow-up, delivered when its current turn ends; later ones are saved and delivered together as soon as it is idle, so never retry a send.`
             : tool.name === 'subagent_resume'
               ? 'Resume a Pi task session from its session file. For a retained Rex task whose agent failed or crashed (process confirmed gone), this resumes the same session, generation and identity in its retained tab and worktree, reopening the tab in the repository session when it was closed; it refuses while the original process is alive or unverifiable and never runs automatically. Other sessions resume in a new tab. Results arrive automatically; do not poll.'
               : tool.description.replaceAll('Herdr', 'Rex').replaceAll('herdr', 'Rex');
@@ -368,6 +369,23 @@ export default async function rexAgents(pi: ExtensionAPI) {
         description,
         promptSnippet: description,
         execute: async (id, params, signal, onUpdate, ctx) => {
+          // A busy owner's single follow-up slot is full: keep the message durably instead of losing it.
+          if (tool.name === 'subagent_send' && params.queue !== false) {
+            let text;
+            try {
+              const result = await wrapped.execute(id, { ...params, queue: false }, signal, onUpdate, ctx);
+              if (!result.details?.error) return result;
+              text = toolText(result);
+              if (!BUSY.test(text)) return result;
+            } catch (error) {
+              if (!BUSY.test(String(error?.message))) throw error;
+            }
+            const task = new TaskStore().list().find((row) => row.originCwd === ctx.cwd && !row.stopConfirmed && (params.id ? [row.id, row.logicalId].includes(params.id) : row.name === params.name));
+            if (!task) throw new Error(text ?? 'The agent is busy and its task record was not found, so nothing was queued.');
+            const waiting = queueFollowUp(task.name, params.message);
+            const details = { outcome: 'queued-durably', name: task.name, waiting };
+            return { content: [{ type: 'text', text: `${task.name} is busy, so this follow-up was saved and is delivered automatically as soon as it is idle (${waiting} waiting). Nothing else to do.` }], details };
+          }
           const cleanup = ['worktree_list', 'worktree_remove'].includes(tool.name);
           if (tool.name === 'worktree_remove') {
             if (!approvedRemovals.delete(params.target) && (!ctx.hasUI || !await ctx.ui.confirm('Remove Rex worktree?', `Remove ${params.target}? Dirty checkouts and active agents block cleanup. Branches and commits remain. Preservation commits require preserve:true; ignored files are not committed.`))) {
@@ -490,6 +508,31 @@ export default async function rexAgents(pi: ExtensionAPI) {
       linked = now;
     } catch (error) { reportModuleError(error); }
   };
+  let flushing = false;
+  const held = new Map();
+  const deliverFollowUps = (ctx) => {
+    if (flushing) return;
+    flushing = true;
+    void Promise.resolve().then(() => flushFollowUps({
+      tasks: new TaskStore().list(), origin: ctx.cwd, held,
+      // Only the coordinator that runs the agent delivers, and only while it is between tasks.
+      ready: (task) => !recovery?.elsewhere({ id: task.id }) && ['done', 'idle'].includes(task.state) && !task.queued && !task.stashed,
+      send: async (task, message) => {
+        try {
+          const result = await callTool('subagent_send', { id: task.logicalId ?? task.id, message, queue: false }, ctx);
+          return { ok: !result.details?.error, text: toolText(result) };
+        } catch (error) {
+          return { ok: false, text: String(error?.message ?? error) };
+        }
+      },
+      report: (name, text, messages) => {
+        noteFriction('stale', name, `Queued follow-ups could not be delivered: ${text}`);
+        pi.sendMessage({ customType: 'rex_followup_failed', display: true,
+          content: `${messages.length} queued follow-up${messages.length === 1 ? '' : 's'} for ${name} could not be delivered (${text}). Its agent no longer takes follow-ups. The messages were:\n${messages.map((message) => `- ${message}`).join('\n')}\nTell Justin in one line and suggest resuming it.` },
+        { triggerTurn: true, deliverAs: 'followUp' });
+      },
+    })).catch(reportModuleError).finally(() => { flushing = false; });
+  };
   const deliverRemoteEvents = () => {
     try {
       for (const event of claimRemoteEvents()) {
@@ -504,6 +547,7 @@ export default async function rexAgents(pi: ExtensionAPI) {
     let idleSince = Date.now();
     remoteEvents = setInterval(() => {
       deliverRemoteEvents();
+      deliverFollowUps(ctx);
       watchLink();
       if (process.env.REX_WORKER !== '1') return;
       try {

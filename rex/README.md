@@ -79,7 +79,7 @@ An approved implementation request authorizes one persistent task agent without 
 
 The persistent-completion fix is built into the fork's child handler. Repeated `subagent_done`, completion after automatic settlement, and completion after reload keep persistent agents alive. Only an explicit stop shuts them down. Ordinary agents still exit normally. Startup no longer modifies the installed Herdr host.
 
-Use `subagent` with `persistent:true`, `interactive:true` and `worktree:{branch,base}`. Use `subagent_send` for follow-up work on the same idle agent. Results arrive automatically, including after `/reload`; do not poll session logs. Task completion does not stop the agent or authorize cleanup. Approved task cleanup closes only that task's terminal, never the shared repository session.
+Use `subagent` with `persistent:true`, `interactive:true` and `worktree:{branch,base}`. Use `subagent_send` for follow-up work on the same agent. A mid-turn agent holds one queued follow-up; any further ones are saved under `~/.rex/outbox`, keyed by task name, and the coordinator that runs the agent delivers them together, in order, once its task record says it is idle. A send that fails for another reason, such as an agent that stopped, is reported to the coordinator as `rex_followup_failed` and logged as friction. Results arrive automatically, including after `/reload`; do not poll session logs. Task completion does not stop the agent or authorize cleanup. Approved task cleanup closes only that task's terminal, never the shared repository session.
 
 Repository session bindings live under `~/.rex/repositories`, keyed by canonical repository path. They survive coordinator reloads and restarts. Repositories with the same name remain separate. Non-Git directories group by their canonical directory path. Existing task sessions remain unchanged; only new task launches use repository grouping. A closed repository session is recreated on the next launch.
 
@@ -130,7 +130,7 @@ The bottom bar lists only the keys that apply to the selected row, with what eac
 | `c` | Type to the coordinator. On a merged PR, the cleanup request is prefilled |
 | `o` | Open the PR, or the Linear issue when there is no PR |
 | `l` | Open the Linear issue |
-| `s` | Send a message to a running task. A mid-turn agent queues one message |
+| `s` | Send a message to a running task. A busy agent gets it as soon as it is idle |
 | `u` | Resume a crashed or stashed task. A closed tab is reopened in its repository session. `enter` on a stashed row does the same |
 | `z` | Stash a running or idle task: stop its agent and close its tab, keeping its session, branch, checkout and uncommitted work for `u` later |
 | `d` | Stop or retire a task after confirmation. Logs, branch and checkout are kept |

@@ -328,11 +328,12 @@ test('a follow-up to an agent another live coordinator runs is handed to that co
   writeFileSync(join(source, 'index.ts'), readFileSync(join(root, 'src/index.ts')));
   writeFileSync(join(source, 'recovery.ts'), `export class RexRecovery {
     constructor(options) { this.originCwd = options.originCwd;}
-    start() {} close() {} receipt() {} attached() { return []; } crashed() {} capture() {}
+    start() {} close() {} receipt() {} attached() { return []; } crashed() {} capture() {} control() {}
     elsewhere(params) { return params.id === 'far' ? { id: 'far', name: 'far-task', owner: { pid: 4242 } } : undefined; }
   }`);
-  const old = { REX_SESSION: process.env.REX_SESSION, HERDR_ENV: process.env.HERDR_ENV, REX_MODULES_CONFIG: process.env.REX_MODULES_CONFIG, REX_REQUEST_ROOT: process.env.REX_REQUEST_ROOT };
-  Object.assign(process.env, { REX_SESSION: 'session:send-forward', REX_MODULES_CONFIG: join(fixture, 'flags.json'), REX_REQUEST_ROOT: join(fixture, 'requests') });
+  const old = { REX_SESSION: process.env.REX_SESSION, HERDR_ENV: process.env.HERDR_ENV, REX_MODULES_CONFIG: process.env.REX_MODULES_CONFIG, REX_REQUEST_ROOT: process.env.REX_REQUEST_ROOT, REX_TASK_ROOT: process.env.REX_TASK_ROOT, REX_OUTBOX_ROOT: process.env.REX_OUTBOX_ROOT };
+  Object.assign(process.env, { REX_SESSION: 'session:send-forward', REX_MODULES_CONFIG: join(fixture, 'flags.json'), REX_REQUEST_ROOT: join(fixture, 'requests'), REX_TASK_ROOT: join(fixture, 'tasks'), REX_OUTBOX_ROOT: join(fixture, 'outbox') });
+  new TaskStore().write({ version: 1, id: 'far', logicalId: 'far', name: 'far-task', originCwd: fixture, surface: 'session:x/block:y', sessionFile: join(fixture, 's.jsonl'), activityFile: join(fixture, 'a.json'), owner: { pid: 4242 }, state: 'working' });
   delete process.env.HERDR_ENV;
   writeFileSync(process.env.REX_MODULES_CONFIG, '{"recovery":true,"overview":false}');
   const { RequestInbox } = await import(pathToFileURL(join(root, 'src/requests.ts')).href);
@@ -356,5 +357,9 @@ test('a follow-up to an agent another live coordinator runs is handed to that co
   assert.match(sent.content[0].text, /^far-task runs under the coordinator in process 4242, which did this: dispatched$/);
   assert.equal(sent.details.error, undefined);
   const busy = await send.execute('send', { id: 'far', message: 'again' }, undefined, undefined, ctx);
-  assert.match(busy.details.error, /rejected-busy/);
+  assert.equal(busy.details.error, undefined, 'a busy owner is not a failure');
+  assert.match(busy.content[0].text, /^far-task is busy, so this follow-up was saved and is delivered automatically as soon as it is idle \(1 waiting\)/);
+  assert.deepEqual(readdirSync(join(fixture, 'outbox', 'far-task')).length, 1);
+  const missing = await send.execute('send', { id: 'nobody', message: 'x' }, undefined, undefined, ctx);
+  assert.match(missing.details.error, /No running subagent/, 'other failures still fail');
 });
