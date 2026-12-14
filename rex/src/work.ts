@@ -185,7 +185,7 @@ const defaultSteps = (pkg, downstream) => [
 ];
 
 export function addWork(doc, input, now = new Date().toISOString()) {
-  const kind = input.kind ?? 'fix';
+  const kind = cleanText(input.kind) || 'fix';
   if (!KINDS.includes(kind)) fail('Kind must be fix, batch or goal.');
   const entry = { id: `w${doc.next}`, kind, title: text(input.title, 300, 'Title'), state: 'open', links: {}, dependsOn: [], createdAt: now, updatedAt: now };
   if (kind === 'batch') Object.assign(entry, { members: [], steps: [] });
@@ -217,15 +217,17 @@ export function changeWork(doc, id, changes, now = new Date().toISOString()) {
     entry.dismissed = [...new Set([...(entry.dismissed ?? []), entry.flag.pr].filter(Boolean))];
     delete entry.flag;
   }
+  // An empty value clears, and clearing what this kind cannot have is a no-op, so placeholder arguments pass.
   for (const field of ['package', 'downstream']) {
     if (changes[field] === undefined) continue;
+    if (!cleanText(changes[field])) { delete entry[field]; continue; }
     only(`a ${field}`);
-    if (cleanText(changes[field])) entry[field] = text(changes[field], 200, field); else delete entry[field];
+    entry[field] = text(changes[field], 200, field);
   }
   if (changes.goal !== undefined) {
-    if (entry.kind !== 'fix') fail(`${id} is a ${entry.kind}; only fixes join a goal.`);
-    const current = goalOf(doc, id);
     const next = cleanText(changes.goal);
+    if (entry.kind !== 'fix' && next) fail(`${id} is a ${entry.kind}; only fixes join a goal.`);
+    const current = goalOf(doc, id);
     if (next && findWork(doc, next).kind !== 'goal') fail(`${next} is not a goal.`);
     if (current && current.id !== next) current.members = current.members.filter((row) => row.id !== id);
     if (next && current?.id !== next) findWork(doc, next).members.push({ id });
@@ -262,7 +264,7 @@ export function changeWork(doc, id, changes, now = new Date().toISOString()) {
       step.done = done;
     }
   }
-  if (changes.state !== undefined) {
+  if (cleanText(changes.state)) {
     if (!STATES.includes(changes.state)) fail(`State must be one of ${STATES.join(', ')}.`);
     if (changes.state === 'done' && entry.state !== 'done') {
       const open = [...blockers(doc, entry), ...(batch ? entry.steps.flatMap((step, index) => (step.done ? [] : [`step ${index + 1} not done: ${step.text}`])) : [])];

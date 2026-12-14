@@ -260,3 +260,26 @@ test('a PR a task opened lands on its newest open fix, and extra ones are listed
   assert.match(describeWork(doc, findWork(doc, 'w3')), /\n {2}also opened: mastra#33206 \(merged\), platform#7032 \(open, draft\)/);
   assert.throws(() => updateWork((d) => { findWork(d, 'w3').opened.push({ url: 'nope' }); }, file), /invalid list of opened PRs/);
 });
+
+test('placeholder arguments on add are treated as omitted, while real values are still checked', (context) => {
+  const dir = mkdtempSync(join(tmpdir(), 'rex-work-placeholders-'));
+  context.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 'work.json');
+  // The exact optional fields the coordinator sent for a fix, every one empty.
+  const placeholders = { goal: '', issue: '', pr: '', package: '', downstream: '', steps: [], check: [], uncheck: [], members: [], removeMembers: [], dependsOn: [], removeDependsOn: [], dismissFlag: false };
+  const fix = updateWork((d) => addWork(d, { kind: 'fix', title: 'Keep routine status out of chat', state: 'open', repo: 'dotfiles', task: 'auto-perms-fix', ...placeholders }), file).result;
+  assert.equal(fix.id, 'w1');
+  assert.equal(fix.package, undefined);
+  assert.deepEqual(fix.links, { repo: 'dotfiles', task: 'auto-perms-fix' });
+  assert.equal(updateWork((d) => addWork(d, { kind: '', title: 'Default kind', state: '' }), file).result.kind, 'fix');
+  assert.equal(updateWork((d) => addWork(d, { kind: 'goal', title: 'A goal', ...placeholders }), file).result.kind, 'goal');
+  updateWork((d) => changeWork(d, 'w1', { package: '', downstream: '', state: '' }), file);
+  assert.equal(findWork(readWork(file), 'w1').state, 'open');
+  assert.throws(() => updateWork((d) => addWork(d, { kind: 'fix', title: 'x', package: '@mastra/core' }), file), /is a fix; only batches have a package/);
+  assert.throws(() => updateWork((d) => addWork(d, { kind: 'goal', title: 'x', goal: 'w3' }), file), /only fixes join a goal/);
+  assert.throws(() => updateWork((d) => changeWork(d, 'w1', { state: 'finished' }), file), /State must be one of/);
+  assert.equal(readWork(file).next, 4, 'a refused add creates nothing');
+  const batch = updateWork((d) => addWork(d, { kind: 'batch', title: 'Bump core', package: '@mastra/core' }), file).result;
+  updateWork((d) => changeWork(d, batch.id, { package: '' }), file);
+  assert.equal(findWork(readWork(file), batch.id).package, undefined, 'an empty value still clears a batch package on update');
+});
