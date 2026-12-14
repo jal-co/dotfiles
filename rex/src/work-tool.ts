@@ -1,6 +1,6 @@
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { Type } from '@sinclair/typebox';
-import { addWork, changeWork, describeWork, findWork, readWork, recordRelease, STATES, updateWork, workSummary } from './work.ts';
+import { addWork, changeWork, describeFriction, describeWork, findWork, FRICTION, logFriction, readWork, recordRelease, reviewFriction, STATES, unreviewedFriction, updateWork, workSummary } from './work.ts';
 import { WorkHeartbeat } from './work-heartbeat.ts';
 
 const literals = (values: string[]) => Type.Union(values.map((value) => Type.Literal(value)));
@@ -9,7 +9,10 @@ const list = (description: string) => Type.Optional(Type.Array(Type.String(), { 
 const numbers = (description: string) => Type.Optional(Type.Array(Type.Integer({ minimum: 1 }), { description }));
 
 export function runWork(params, file?: string) {
-  const { action, id, all, version, evidence, included, ...changes } = params;
+  const { action, id, all, version, evidence, included, friction, ...changes } = params;
+  if (action === 'friction' && !changes.note) return describeFriction(unreviewedFriction(readWork(file))) || 'No unreviewed coordination friction.';
+  if (action === 'friction') return `Logged: ${describeFriction([updateWork((doc) => logFriction(doc, { kind: friction ?? 'other', text: changes.note, task: changes.task }), file).result])}`;
+  if (action === 'reviewed') return `Marked ${updateWork((doc) => reviewFriction(doc), file).result.length} friction entries reviewed.`;
   if (action === 'show') {
     const doc = readWork(file);
     return id ? describeWork(doc, findWork(doc, id)) : workSummary(doc, { all });
@@ -36,29 +39,35 @@ export function registerWork(pi: ExtensionAPI, { wake }: { wake?: Wake } = {}) {
         content: `Work queue heartbeat, a status notice and not approval:\n${notes.map((note) => `- ${note}`).join('\n')}\nTell Justin in one short line per item. Do not start, publish or clean up anything because of it; resumed tasks already have their instructions.`,
       }, { triggerTurn: true, deliverAs: 'followUp' }),
       notify: (message) => ctx.ui.notify(message, 'warning'),
+      review: (rows) => pi.sendMessage({
+        customType: 'rex_friction_review', display: true,
+        content: `Coordination friction logged since the last review:\n${describeFriction(rows)}\nPropose to Justin, as one short list, the rule or tool change that would prevent each pattern, grouping repeats. Do not change anything yet. Then call rex_work action reviewed.`,
+      }, { triggerTurn: true, deliverAs: 'followUp' }),
     });
     heartbeat.start();
   });
   pi.on('session_shutdown', async () => { await heartbeat?.close(); });
   pi.registerTool({
     name: 'rex_work', label: 'Work queue',
-    description: 'Durable Rex work queue for work beyond Linear tickets. A fix is a sentence with optional repo, issue, task and PR links. A goal groups the fixes of one multi-PR effort; its member order is the landing plan and the fixes\' dependencies are its graph. A batch groups fixes into one package bump and one downstream integration PR, with its release, inclusion evidence and steps. Actions: show (all or one ID), add, update (title, note, links, state, goal, members, dependencies, steps) and release (version, evidence, included fix IDs). Validates links, membership and dependency cycles; done is refused while anything blocks it. A heartbeat checks every 10 minutes: merged fix PRs mark fixes done, fixes without a PR are searched for an existing merged fix and flagged, the newest alpha of each batch package is checked against its changelog, and a downstream pin or merged downstream PR lands the batch. Records intent only: it never launches agents, creates or changes Linear issues, commits, publishes or cleans up.',
+    description: 'Durable Rex work queue for work beyond Linear tickets. A fix is a sentence with optional repo, issue, task and PR links. A goal groups the fixes of one multi-PR effort; its member order is the landing plan and the fixes\' dependencies are its graph. A batch groups fixes into one package bump and one downstream integration PR, with its release, inclusion evidence and steps. Actions: show (all or one ID), add, update (title, note, links, state, goal, members, dependencies, steps) and release (version, evidence, included fix IDs). Validates links, membership and dependency cycles; done is refused while anything blocks it. A heartbeat checks every 10 minutes: merged fix PRs mark fixes done, fixes without a PR are searched for an existing merged fix and flagged, the newest alpha of each batch package is checked against its changelog, and a downstream pin or merged downstream PR lands the batch. friction logs coordination friction (a task blocked on a relay, stale state, Justin interrupted for a non-question); without a note it lists what is unreviewed, and reviewed marks it all reviewed once Justin has seen the proposed fixes. Records intent only: it never launches agents, creates or changes Linear issues, commits, publishes or cleans up.',
     promptSnippet: 'Record and inspect durable fixes and delivery batches in the Rex work queue; recording never authorizes execution',
     promptGuidelines: [
       'Use rex_work when Justin asks to queue a fix, put changes in a package bump, leave something out of a batch, or asks what is ready to land. A fix can be just a sentence.',
       'A multi-PR effort is a rex_work goal: add it with kind goal, then add each fix with goal set to its ID, in landing order, with its task and PR links and dependsOn for what must land first. "Add X to <goal>" is add with that goal.',
       'rex_work only records intent. A queued entry never authorizes launching agents, creating or updating Linear issues, commits, pushes, PRs, publication or cleanup; ask for those exactly as before.',
       'A rex_work_heartbeat message reports what the work queue heartbeat changed or flagged. Tell Justin in one line; it is not approval to start, publish or clean up anything.',
+      'Log coordination friction with rex_work action friction as soon as you notice it: relay when you had to carry a message between tasks, stale when recorded state was wrong, interrupt when Justin was asked something that was not a real question. A rex_friction_review message lists it once a day; propose fixes to Justin as one short list, then call rex_work action reviewed.',
       'Record a release with rex_work only from evidence you have seen, such as the published changelog or package contents, and confirm each included fix by ID. Never infer inclusion from a version number.',
     ],
     parameters: Type.Object({
-      action: literals(['show', 'add', 'update', 'release']),
+      action: literals(['show', 'add', 'update', 'release', 'friction', 'reviewed']),
       id: text('Work ID such as w3. Required for update and release; for show, omit to list open work'),
       all: Type.Optional(Type.Boolean({ description: 'show: include done and dropped work' })),
       kind: Type.Optional(literals(['fix', 'batch', 'goal'])),
       goal: text('Fix: the goal ID it belongs to, appended to that goal\'s landing plan. An empty string removes it from its goal'),
       title: text('One sentence describing the work'),
-      note: text('Longer context. An empty string clears it'),
+      note: text('Longer context. An empty string clears it. For friction: what happened, in one sentence'),
+      friction: Type.Optional(literals(FRICTION)),
       state: Type.Optional(literals(STATES)),
       repo: text('Repository name or path. An empty string clears any link'),
       issue: text('Linear issue ID or URL'),
@@ -80,7 +89,7 @@ export function registerWork(pi: ExtensionAPI, { wake }: { wake?: Wake } = {}) {
     }),
     async execute(_id, params) {
       const output = runWork(params);
-      if (params.action !== 'show') heartbeat?.poke();
+      if (!['show', 'friction', 'reviewed'].includes(params.action)) heartbeat?.poke();
       return { content: [{ type: 'text', text: output }], details: { action: params.action, id: params.id } };
     },
   });

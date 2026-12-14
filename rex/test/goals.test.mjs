@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { dueWakes, handleSibling, liveTask, parseSibling } from '../src/goals.ts';
 import { parseRequest, RequestInbox } from '../src/requests.ts';
 import { beat } from '../src/work-heartbeat.ts';
-import { addWork, changeWork, describeWork, findWork, readWork, updateWork } from '../src/work.ts';
+import { addWork, changeWork, describeFriction, describeWork, findWork, logFriction, readWork, reviewFriction, unreviewedFriction, updateWork } from '../src/work.ts';
 
 const agent = join(homedir(), '.pi/agent');
 const version = readFileSync(join(agent, 'install/current-version'), 'utf8').trim();
@@ -119,6 +119,7 @@ test('a landed dependency resumes its waiting task once, retries a busy one and 
   updateWork((doc) => { addWork(doc, { title: 'Core release', state: 'done' }); changeWork(doc, 'w3', { dependsOn: ['w7'] }); }, file);
   outcome = 'gone';
   assert.deepEqual((await tick()).notes, ['w3 no longer wait on anything, but task slack-identity-api is not running, so nobody was resumed.']);
+  assert.deepEqual(unreviewedFriction(readWork(file)).map((row) => [row.kind, row.task, row.text]), [['stale', 'slack-identity-api', 'w3 could resume, but task slack-identity-api was not running']]);
   assert.equal(dueWakes(readWork(file)).length, 0);
 });
 
@@ -144,4 +145,21 @@ test('a task agent\'s rex_sibling call travels through the request inbox to the 
   assert.deepEqual(sent.map(([to]) => to), ['slack-identity-api']);
   assert.match(sent[0][1], /^Request from sibling task slack-approval-api/);
   await assert.rejects(tool.execute('call', { kind: 'ask', to: 'other-goal', request: 'x' }), /not in a goal with slack-approval-api/);
+});
+
+test('friction is logged, surfaced at most once a day while unreviewed, and cleared by review', async (context) => {
+  const { file } = world(context);
+  const day = Date.parse('2026-12-14T15:00:00Z');
+  const tick = (now) => beat({ file, run: async () => { throw new Error('no network'); }, now });
+  assert.deepEqual((await tick(day)).friction, []);
+  updateWork((doc) => logFriction(doc, { kind: 'relay', task: 'slack-identity-api', text: 'Needed slack-approval-api to merge main; only Justin could relay it' }, '2026-12-14T14:00:00.000Z'), file);
+  assert.throws(() => updateWork((doc) => logFriction(doc, { kind: 'mood', text: 'x' }), file), /Friction kind must be one of relay, stale, interrupt, other/);
+  const first = await tick(day);
+  assert.deepEqual(first.friction.map((row) => row.kind), ['relay']);
+  assert.equal(describeFriction(first.friction), '2026-12-14 14:00 relay (slack-identity-api): Needed slack-approval-api to merge main; only Justin could relay it');
+  assert.deepEqual((await tick(day + 3_600_000)).friction, [], 'not again the same day');
+  assert.equal((await tick(day + 25 * 3_600_000)).friction.length, 1, 'still unreviewed the next day');
+  assert.equal(updateWork((doc) => reviewFriction(doc), file).result.length, 1);
+  assert.deepEqual((await tick(day + 50 * 3_600_000)).friction, []);
+  assert.deepEqual(unreviewedFriction(readWork(file)), []);
 });

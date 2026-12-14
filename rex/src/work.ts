@@ -7,7 +7,9 @@ import { cleanText, processBirth } from './tasks.ts';
 export const workFile = () => process.env.REX_WORK_FILE ?? join(homedir(), '.rex', 'work.json');
 export const STATES = ['open', 'active', 'done', 'dropped'];
 const KINDS = ['fix', 'batch', 'goal'];
-const FRICTION = ['relay', 'stale', 'interrupt', 'other'];
+export const FRICTION = ['relay', 'stale', 'interrupt', 'other'];
+const FRICTION_KEPT = 200;
+const FRICTION_EVERY = 24 * 3_600_000;
 const CLOSED = ['done', 'dropped'];
 const ID = /^w[1-9]\d{0,8}$/;
 const LINKS = {
@@ -86,8 +88,9 @@ export function validateWork(doc) {
   if (doc.friction !== undefined) {
     if (!Array.isArray(doc.friction)) fail('Friction log must be a list.');
     for (const row of doc.friction) {
-      if (!FRICTION.includes(row?.kind) || typeof row.at !== 'string') fail('Friction log has an invalid entry.');
+      if (!FRICTION.includes(row?.kind) || typeof row.at !== 'string' || (row.reviewed !== undefined && row.reviewed !== true)) fail('Friction log has an invalid entry.');
       text(row.text, 500, 'Friction');
+      if (row.task !== undefined) text(row.task, 100, 'Friction task');
     }
   }
   return doc;
@@ -226,6 +229,32 @@ export function changeWork(doc, id, changes, now = new Date().toISOString()) {
   entry.updatedAt = now;
   return entry;
 }
+
+// Coordination friction: a task blocked on a relay, stale state, or Justin interrupted for a non-question.
+export function logFriction(doc, { kind, text: what, task }, now = new Date().toISOString()) {
+  if (!FRICTION.includes(kind)) fail(`Friction kind must be one of ${FRICTION.join(', ')}.`);
+  const row = { kind, text: text(what, 500, 'Friction'), at: now, ...(cleanText(task) ? { task: text(task, 100, 'Friction task') } : {}) };
+  doc.friction = [...(doc.friction ?? []), row].slice(-FRICTION_KEPT);
+  return row;
+}
+
+export const unreviewedFriction = (doc) => (doc.friction ?? []).filter((row) => !row.reviewed);
+
+export function reviewFriction(doc) {
+  const rows = unreviewedFriction(doc);
+  for (const row of rows) row.reviewed = true;
+  return rows;
+}
+
+// At most once a day, and only when something new was logged.
+export function frictionDue(doc, now = Date.now()) {
+  const rows = unreviewedFriction(doc);
+  if (!rows.length || now - Date.parse(doc.frictionSurfacedAt ?? 0) < FRICTION_EVERY) return [];
+  doc.frictionSurfacedAt = new Date(now).toISOString();
+  return rows;
+}
+
+export const describeFriction = (rows) => rows.map((row) => `${row.at.slice(0, 16).replace('T', ' ')} ${row.kind}${row.task ? ` (${row.task})` : ''}: ${row.text}`).join('\n');
 
 export function recordRelease(doc, id, { version, evidence, included = [] }, now = new Date().toISOString()) {
   const entry = findWork(doc, id);

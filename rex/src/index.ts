@@ -20,6 +20,7 @@ import { workerIdle } from './hosts.ts';
 import { cleanupTask, forceCleanupTask } from './cleanup.ts';
 import { registerWork } from './work-tool.ts';
 import { handleSibling, liveTask } from './goals.ts';
+import { logFriction, updateWork } from './work.ts';
 import rexTask from './task.ts';
 import { claimRemoteEvents, finishRemoteEvent, forwardOrSend, linkStatus, loadHosts, remoteEventText, remoteSnapshot, selfName, workerConnected } from './hosts.ts';
 
@@ -50,7 +51,11 @@ export default async function rexAgents(pi: ExtensionAPI) {
       const done = await cleanup({ id: row.taskId, checkout: row.checkout, preserve: false }, ctx);
       return done.ok && worktrees.records().some((record) => record.path === row.checkout && record.removed) ? done.text : undefined;
     },
-    deliver: (row, message, ctx) => toTask(row.name, message, ctx),
+    deliver: async (row, message, ctx) => {
+      const outcome = await toTask(row.name, message, ctx);
+      if (outcome === 'gone') noteFriction('stale', row.name, `PR feedback on ${row.url} had no running agent to go to`);
+      return outcome;
+    },
   });
   // Delivers a message to a task's agent without a model turn, wherever its coordinator runs.
   const toTask = async (name, message, ctx): Promise<'sent' | 'busy' | 'gone'> => {
@@ -65,6 +70,9 @@ export default async function rexAgents(pi: ExtensionAPI) {
     }
   };
   const work = registerWork(pi, { wake: toTask });
+  const noteFriction = (kind, task, text) => {
+    try { updateWork((doc) => logFriction(doc, { kind, task, text: text.slice(0, 500) })); } catch (error) { reportModuleError(error); }
+  };
   const history = new TaskHistory();
   pi.registerTool({
     name: 'rex_task_history', label: 'Task history',
@@ -507,7 +515,9 @@ export default async function rexAgents(pi: ExtensionAPI) {
       run: async (name, params) => {
         if (name === 'sibling') {
           const done = await handleSibling(params, { tasks: new TaskStore().list(), origin: ctx.cwd, deliver: (to, message) => toTask(to, message, ctx), poke: work.poke });
-          pi.sendMessage({ customType: 'rex_sibling', display: true, content: `Sibling ${params.kind} from task ${new TaskStore().list().find((row) => row.id === params.from)?.name ?? params.from}${params.to ? ` to ${params.to}` : ` on ${params.pr}`}: ${done.text}` }, { deliverAs: 'nextTurn' });
+          const from = new TaskStore().list().find((row) => row.id === params.from)?.name ?? params.from;
+          if (done.friction) noteFriction('relay', from, `Sibling ${params.kind}${params.to ? ` to ${params.to}` : ''} failed: ${done.text}`);
+          pi.sendMessage({ customType: 'rex_sibling', display: true, content: `Sibling ${params.kind} from task ${from}${params.to ? ` to ${params.to}` : ` on ${params.pr}`}: ${done.text}` }, { deliverAs: 'nextTurn' });
           return done;
         }
         if (name === 'message') {
