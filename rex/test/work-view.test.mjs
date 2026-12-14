@@ -205,3 +205,18 @@ test('command center keys queue, check off, move, drop and reopen work without s
   app.prompt.submit('Next playground bump');
   assert.equal(readWork().entries.at(-1).kind, 'batch');
 });
+
+test('Tasks lists goals first with their fixes in landing order and landed counts', (context) => {
+  fixture(context);
+  const work = updateWork((doc) => {
+    const goal = addWork(doc, { kind: 'goal', title: 'Slack approvals' });
+    changeWork(doc, 'w4', { goal: goal.id, state: 'done' });
+    changeWork(doc, 'w1', { goal: goal.id });
+  }).doc;
+  const rows = buildView(TASKS_TAB, { ...base, work });
+  assert.deepEqual(rows.filter((row) => row.kind === 'section').map((row) => [row.title, row.count]), [['Goals', 1], ['Batches', 1]]);
+  const goalRows = items(rows).slice(0, 3);
+  assert.deepEqual(goalRows.map((row) => [row.key, row.title]), [['w:w5', 'Slack approvals'], ['w:w5:w4', '↳ Toast overflow should wrap upstream'], ['w:w5:w1', '↳ Alert template card alignment']]);
+  assert.deepEqual(goalRows[0].work.landed, 1);
+  assert.ok(items(rows).some((row) => row.key === 'w:w1' && row.parent === 'w:w3'), 'a fix also in a batch still shows under the batch');
+});

@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, w
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { addWork, batchOf, blockers, changeWork, describeWork, findWork, readWork, recordRelease, updateWork, workStatus, workSummary } from '../src/work.ts';
+import { addWork, batchOf, blockers, changeWork, describeWork, findWork, goalOf, readWork, recordRelease, updateWork, workStatus, workSummary } from '../src/work.ts';
 
 const fixture = (context) => {
   const dir = mkdtempSync(join(tmpdir(), 'rex-work-'));
@@ -178,4 +178,31 @@ test('links, notes and summaries stay compact and clear on empty values', (conte
   assert.match(workSummary(doc), /w3 batch \[blocked\] Update Platform playground\n {2}delivers @mastra\/playground-ui to platform\n {2}includes: w1 Alert template card alignment \(open\); w2 Sidebar details panel \(open\)\n {2}steps: 1\.\[ \] Bump/);
   assert.equal(workSummary({ version: 1, next: 1, entries: [] }), 'Nothing open in the work queue.');
   assert.throws(() => updateWork((d) => changeWork(d, 'w1', { package: 'x' }), file), /w1 is a fix; only batches have a package/);
+});
+
+test('a goal orders its fixes as a landing plan, owns each fix once and closes only when all landed', (context) => {
+  const file = fixture(context);
+  updateWork((doc) => {
+    const goal = addWork(doc, { kind: 'goal', title: 'Slack approvals', issue: 'PLTFRM-4479' });
+    addWork(doc, { title: 'Account linking', goal: goal.id, task: 'slack-approval-api', pr: 'https://github.com/mastra-ai/platform/pull/7000' });
+    addWork(doc, { title: 'Attribute runs', goal: goal.id, task: 'slack-identity-api', dependsOn: ['w2'] });
+    addWork(doc, { kind: 'goal', title: 'Other effort' });
+  }, file);
+  let doc = readWork(file);
+  assert.deepEqual(findWork(doc, 'w1').members, [{ id: 'w2' }, { id: 'w3' }]);
+  assert.equal(goalOf(doc, 'w3').id, 'w1');
+  assert.equal(workStatus(doc, findWork(doc, 'w1')), 'open', 'open members do not make a goal look blocked');
+  assert.match(describeWork(doc, findWork(doc, 'w1')), /^w1 goal \[open\] Slack approvals \(issue PLTFRM-4479\)\n {2}landing plan:\n {4}1\. w2 \[open\] Account linking \(task slack-approval-api, pr https:\/\/github\.com\/mastra-ai\/platform\/pull\/7000\)\n {4}2\. w3 \[blocked\] Attribute runs \(task slack-identity-api\); waits on w2 Account linking \(open\)$/);
+  assert.match(describeWork(doc, findWork(doc, 'w3')), /goal: w1 Slack approvals/);
+  assert.throws(() => updateWork((d) => changeWork(d, 'w4', { members: ['w2'] }), file), /w2 would be in both w1 and w4; a fix belongs to one goal/);
+  assert.throws(() => updateWork((d) => changeWork(d, 'w1', { state: 'done' }), file), /w2 has not landed \(open\); w3 has not landed \(open\)/);
+  assert.throws(() => updateWork((d) => changeWork(d, 'w1', { goal: 'w4' }), file), /only fixes join a goal/);
+  assert.throws(() => updateWork((d) => addWork(d, { kind: 'goal', title: 'x', package: 'y' }), file), /only batches have a package/);
+  updateWork((d) => changeWork(d, 'w2', { goal: 'w4' }), file);
+  doc = readWork(file);
+  assert.deepEqual([findWork(doc, 'w1').members, findWork(doc, 'w4').members], [[{ id: 'w3' }], [{ id: 'w2' }]]);
+  updateWork((d) => changeWork(d, 'w2', { goal: '' }), file);
+  assert.equal(goalOf(readWork(file), 'w2'), undefined);
+  updateWork((d) => { changeWork(d, 'w2', { state: 'done' }); changeWork(d, 'w3', { state: 'done' }); changeWork(d, 'w1', { state: 'done' }); }, file);
+  assert.equal(findWork(readWork(file), 'w1').state, 'done');
 });

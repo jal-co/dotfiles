@@ -51,6 +51,7 @@ function workMeta(item, now) {
     blockers.length > 1 ? `${blockers[0]} (+${blockers.length - 1} more)` : blockers[0] ?? '',
     batch && entry.release ? `${confirmed} of ${entry.members.length} confirmed in ${entry.release.version}` : '',
     batch ? `${steps}/${entry.steps.length} steps` : '',
+    item.work.landed !== undefined ? `${item.work.landed}/${entry.members.length} landed` : '',
     included ? `in ${included}` : '',
     entry.links.pr ? pullNumber(entry.links.pr) : '',
     entry.links.issue && !entry.links.issue.startsWith('https://') ? entry.links.issue : '',

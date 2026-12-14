@@ -6,7 +6,8 @@ import { cleanText, processBirth } from './tasks.ts';
 
 export const workFile = () => process.env.REX_WORK_FILE ?? join(homedir(), '.rex', 'work.json');
 export const STATES = ['open', 'active', 'done', 'dropped'];
-const KINDS = ['fix', 'batch'];
+const KINDS = ['fix', 'batch', 'goal'];
+const FRICTION = ['relay', 'stale', 'interrupt', 'other'];
 const CLOSED = ['done', 'dropped'];
 const ID = /^w[1-9]\d{0,8}$/;
 const LINKS = {
@@ -26,7 +27,9 @@ const text = (value, limit, name) => {
 export const emptyWork = () => ({ version: 1, next: 1, entries: [] });
 export const findWork = (doc, id) => doc.entries.find((entry) => entry.id === id) ?? fail(`No work entry ${cleanText(id)}.`);
 export const isClosed = (entry) => CLOSED.includes(entry.state);
-export const batchOf = (doc, id) => doc.entries.find((entry) => entry.kind === 'batch' && entry.state !== 'dropped' && entry.members.some((member) => member.id === id));
+const groupOf = (kind) => (doc, id) => doc.entries.find((entry) => entry.kind === kind && entry.state !== 'dropped' && entry.members.some((member) => member.id === id));
+export const batchOf = groupOf('batch');
+export const goalOf = groupOf('goal');
 
 export function validateWork(doc) {
   if (doc?.version !== 1 || !Number.isSafeInteger(doc.next) || doc.next < 1 || !Array.isArray(doc.entries)) fail('Unknown work queue format.');
@@ -48,18 +51,22 @@ export function validateWork(doc) {
     if (entry.merged !== undefined && !Number.isSafeInteger(entry.merged.number)) fail(`${entry.id} has invalid merge evidence.`);
     if (!Array.isArray(entry.dependsOn)) fail(`${entry.id} has no dependency list.`);
     for (const id of entry.dependsOn) if (id === entry.id || !byId.has(id)) fail(`${entry.id} depends on unknown work ${cleanText(id)}.`);
+    if (entry.woke !== undefined) text(entry.woke, 200, `${entry.id} wake marker`);
     if (entry.kind === 'fix') {
-      if (entry.members || entry.steps || entry.release) fail(`${entry.id} is a fix; only batches include work, steps or a release.`);
+      if (entry.members || entry.steps || entry.release) fail(`${entry.id} is a fix; only batches and goals include work.`);
       continue;
     }
-    if (!Array.isArray(entry.members) || !Array.isArray(entry.steps)) fail(`${entry.id} is missing its members or steps.`);
+    if (!Array.isArray(entry.members) || (entry.kind === 'batch') !== Array.isArray(entry.steps)) fail(`${entry.id} is missing its members or steps.`);
+    if (entry.kind === 'goal' && (entry.release || entry.package || entry.downstream)) fail(`${entry.id} is a goal; only batches have a package or release.`);
     for (const member of entry.members) {
       if (byId.get(member?.id)?.kind !== 'fix') fail(`${entry.id} can only include fixes; ${cleanText(member?.id)} is not one.`);
       if (member.included !== undefined) text(member.included.version, 100, `${member.id} release`);
       if (entry.state === 'dropped') continue;
-      if (owners.has(member.id)) fail(`${member.id} would be in both ${owners.get(member.id)} and ${entry.id}; a fix belongs to one batch.`);
-      owners.set(member.id, entry.id);
+      const key = `${entry.kind} ${member.id}`;
+      if (owners.has(key)) fail(`${member.id} would be in both ${owners.get(key)} and ${entry.id}; a fix belongs to one ${entry.kind}.`);
+      owners.set(key, entry.id);
     }
+    if (entry.kind === 'goal') continue;
     for (const step of entry.steps) {
       text(step?.text, 300, `${entry.id} step`);
       if (step.done !== true && step.done !== false) fail(`${entry.id} has a step without a done flag.`);
@@ -76,15 +83,24 @@ export function validateWork(doc) {
     visited.set(id, 'done');
   };
   for (const id of byId.keys()) visit(id, []);
+  if (doc.friction !== undefined) {
+    if (!Array.isArray(doc.friction)) fail('Friction log must be a list.');
+    for (const row of doc.friction) {
+      if (!FRICTION.includes(row?.kind) || typeof row.at !== 'string') fail('Friction log has an invalid entry.');
+      text(row.text, 500, 'Friction');
+    }
+  }
   return doc;
 }
 
 export function blockers(doc, entry) {
-  const out = [];
-  for (const id of entry.dependsOn) {
-    const dependency = findWork(doc, id);
-    if (dependency.state === 'dropped') out.push(`${id} was dropped; remove the dependency or reopen it`);
-    else if (dependency.state !== 'done') out.push(`waits on ${id} ${dependency.title} (${dependency.state})`);
+  const out = waitsOn(doc, entry);
+  if (entry.kind === 'goal') {
+    for (const member of entry.members) {
+      const fix = findWork(doc, member.id);
+      if (fix.state !== 'done' && fix.state !== 'dropped') out.push(`${member.id} has not landed (${fix.state})`);
+    }
+    return out;
   }
   if (entry.kind !== 'batch') return out;
   if (!entry.members.length) out.push('includes no work yet');
@@ -98,9 +114,20 @@ export function blockers(doc, entry) {
   return out;
 }
 
+function waitsOn(doc, entry) {
+  const out = [];
+  for (const id of entry.dependsOn) {
+    const dependency = findWork(doc, id);
+    if (dependency.state === 'dropped') out.push(`${id} was dropped; remove the dependency or reopen it`);
+    else if (dependency.state !== 'done') out.push(`waits on ${id} ${dependency.title} (${dependency.state})`);
+  }
+  return out;
+}
+
 export function workStatus(doc, entry) {
   if (isClosed(entry)) return entry.state;
-  if (blockers(doc, entry).length) return 'blocked';
+  if ((entry.kind === 'goal' ? waitsOn(doc, entry) : blockers(doc, entry)).length) return 'blocked';
+  if (entry.kind === 'goal') return entry.state;
   return entry.kind === 'batch' ? 'ready' : entry.state;
 }
 
@@ -113,9 +140,10 @@ const defaultSteps = (pkg, downstream) => [
 
 export function addWork(doc, input, now = new Date().toISOString()) {
   const kind = input.kind ?? 'fix';
-  if (!KINDS.includes(kind)) fail('Kind must be fix or batch.');
+  if (!KINDS.includes(kind)) fail('Kind must be fix, batch or goal.');
   const entry = { id: `w${doc.next}`, kind, title: text(input.title, 300, 'Title'), state: 'open', links: {}, dependsOn: [], createdAt: now, updatedAt: now };
   if (kind === 'batch') Object.assign(entry, { members: [], steps: [] });
+  if (kind === 'goal') entry.members = [];
   doc.next += 1;
   doc.entries.push(entry);
   const steps = kind === 'batch' && !input.steps?.length ? defaultSteps(cleanText(input.package) || undefined, cleanText(input.downstream) || undefined) : input.steps;
@@ -125,7 +153,7 @@ export function addWork(doc, input, now = new Date().toISOString()) {
 export function changeWork(doc, id, changes, now = new Date().toISOString()) {
   const entry = findWork(doc, id);
   const batch = entry.kind === 'batch';
-  const only = (field) => { if (!batch) fail(`${id} is a fix; only batches have ${field}.`); };
+  const only = (field) => { if (!batch) fail(`${id} is a ${entry.kind}; only batches have ${field}.`); };
   if (changes.title !== undefined) entry.title = text(changes.title, 300, 'Title');
   if (changes.note !== undefined) {
     if (cleanText(changes.note)) entry.note = text(changes.note, 4000, 'Note'); else delete entry.note;
@@ -146,15 +174,24 @@ export function changeWork(doc, id, changes, now = new Date().toISOString()) {
     only(`a ${field}`);
     if (cleanText(changes[field])) entry[field] = text(changes[field], 200, field); else delete entry[field];
   }
+  if (changes.goal !== undefined) {
+    if (entry.kind !== 'fix') fail(`${id} is a ${entry.kind}; only fixes join a goal.`);
+    const current = goalOf(doc, id);
+    const next = cleanText(changes.goal);
+    if (next && findWork(doc, next).kind !== 'goal') fail(`${next} is not a goal.`);
+    if (current && current.id !== next) current.members = current.members.filter((row) => row.id !== id);
+    if (next && current?.id !== next) findWork(doc, next).members.push({ id });
+  }
   if (changes.members?.length || changes.removeMembers?.length) {
-    only('included work');
+    if (entry.kind === 'fix') fail(`${id} is a fix; only batches and goals include work.`);
     if (isClosed(entry)) fail(`${id} is ${entry.state}; reopen it before changing what it includes.`);
     for (const member of changes.removeMembers ?? []) {
       if (!entry.members.some((row) => row.id === member)) fail(`${cleanText(member)} is not in ${id}.`);
       entry.members = entry.members.filter((row) => row.id !== member);
     }
     for (const member of changes.members ?? []) {
-      if (findWork(doc, member).kind !== 'fix') fail(`${member} is a batch; batches include fixes only.`);
+      const kind = findWork(doc, member).kind;
+      if (kind !== 'fix') fail(`${member} is a ${kind}; ${entry.kind === 'goal' ? 'goals' : 'batches'} include fixes only.`);
       if (!entry.members.some((row) => row.id === member)) entry.members.push({ id: member });
     }
   }
@@ -222,8 +259,19 @@ export function describeWork(doc, entry) {
     if (entry.release) lines.push(`  release: ${entry.release.version} (${entry.release.evidence})`);
     lines.push(`  steps: ${entry.steps.map((step, index) => `${index + 1}.[${step.done ? 'x' : ' '}] ${step.text}`).join('  ')}`);
   }
+  if (entry.kind === 'goal') {
+    lines.push(`  landing plan:${entry.members.length ? '' : ' nothing yet'}`);
+    entry.members.forEach((member, index) => {
+      const fix = findWork(doc, member.id);
+      const links = ['task', 'pr', 'issue'].flatMap((key) => (fix.links[key] ? [`${key} ${fix.links[key]}`] : []));
+      const waits = isClosed(fix) ? [] : blockers(doc, fix);
+      lines.push(`    ${index + 1}. ${fix.id} [${workStatus(doc, fix)}] ${fix.title}${links.length ? ` (${links.join(', ')})` : ''}${waits.length ? `; ${waits.join('; ')}` : ''}`);
+    });
+  }
   if (entry.dependsOn.length) lines.push(`  depends on: ${entry.dependsOn.join(', ')}`);
-  const open = isClosed(entry) ? [] : blockers(doc, entry);
+  const goal = entry.kind === 'fix' && goalOf(doc, entry.id);
+  if (goal) lines.push(`  goal: ${goal.id} ${goal.title}`);
+  const open = isClosed(entry) ? [] : entry.kind === 'goal' ? waitsOn(doc, entry) : blockers(doc, entry);
   if (open.length) lines.push(`  blocked by: ${open.join('; ')}`);
   return lines.join('\n');
 }

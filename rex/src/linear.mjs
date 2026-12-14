@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
 import { cleanText, sessionCwd } from './tasks.ts';
-import { batchOf, blockers, findWork, isClosed, workStatus } from './work.ts';
+import { batchOf, blockers, findWork, goalOf, isClosed, workStatus } from './work.ts';
 import { meter, sparkline } from './machine.mjs';
 
 const run = promisify(execFile);
@@ -239,9 +239,13 @@ export function workItem(doc, entry, batch) {
   const [text, tone] = WORK_LABEL[status];
   const member = batch?.members.find((row) => row.id === entry.id);
   return {
-    kind: 'item', key: `w:${entry.id}`, id: entry.id, title: batch ? `↳ ${entry.title}` : entry.title,
+    // A fix can sit in both a goal and a batch, so its row under a goal needs its own key.
+    kind: 'item', key: batch?.kind === 'goal' ? `w:${batch.id}:${entry.id}` : `w:${entry.id}`, id: entry.id, title: batch ? `↳ ${entry.title}` : entry.title,
     project: entry.kind === 'batch' ? entry.downstream ?? '' : basename(entry.links.repo ?? ''),
-    work: { entry, status, blockers: isClosed(entry) ? [] : blockers(doc, entry), included: member?.included?.version },
+    work: {
+      entry, status, blockers: isClosed(entry) || entry.kind === 'goal' ? [] : blockers(doc, entry), included: member?.included?.version,
+      landed: entry.kind === 'goal' ? entry.members.filter((row) => findWork(doc, row.id).state === 'done').length : undefined,
+    },
     agent: { text, tone }, parent: batch && `w:${batch.id}`,
   };
 }
@@ -255,7 +259,7 @@ export function readyToLand(doc) {
   return (doc?.entries ?? []).filter((entry) => entry.kind === 'batch' && entry.state === 'open' && workStatus(doc, entry) === 'ready');
 }
 
-const closedWork = (doc, batches) => doc.entries.filter((entry) => isClosed(entry) && (entry.kind === 'batch' || (entry.kind === 'fix' && !batches.includes(batchOf(doc, entry.id)))));
+const closedWork = (doc, groups) => doc.entries.filter((entry) => isClosed(entry) && (entry.kind !== 'fix' || !groups.some((group) => [batchOf(doc, entry.id), goalOf(doc, entry.id)].includes(group))));
 
 export function workView(data, { showStopped = false } = {}) {
   const doc = data.work;
@@ -264,13 +268,16 @@ export function workView(data, { showStopped = false } = {}) {
   const batchRows = (batch) => [workItem(doc, batch), ...batch.members.map((member) => workItem(doc, findWork(doc, member.id), batch)), ...batch.steps.map((step, index) => stepItem(batch, step, index))];
   const open = doc.entries.filter((entry) => !isClosed(entry));
   const batches = open.filter((entry) => entry.kind === 'batch');
+  const goals = open.filter((entry) => entry.kind === 'goal');
   const ready = batches.filter((entry) => workStatus(doc, entry) === 'ready');
-  const loose = (entry) => entry.kind === 'fix' && !batches.includes(batchOf(doc, entry.id));
+  const loose = (entry) => entry.kind === 'fix' && !batches.includes(batchOf(doc, entry.id)) && !goals.includes(goalOf(doc, entry.id));
+  const goalRows = (goal) => [workItem(doc, goal), ...goal.members.map((member) => workItem(doc, findWork(doc, member.id), goal))];
   return [
+    ...section('Goals', goals.flatMap(goalRows)),
     ...section('Ready to land', ready.flatMap(batchRows)),
     ...section('Batches', batches.filter((entry) => !ready.includes(entry)).flatMap(batchRows)),
     ...section('Queued fixes', open.filter(loose).map((entry) => workItem(doc, entry))),
-    ...(showStopped ? section('Done or dropped fixes', closedWork(doc, batches).map((entry) => workItem(doc, entry))) : []),
+    ...(showStopped ? section('Done or dropped fixes', closedWork(doc, [...batches, ...goals]).map((entry) => workItem(doc, entry))) : []),
   ];
 }
 
@@ -278,7 +285,7 @@ const plural = (count, word) => `${count} ${word}${count === 1 ? '' : /(s|x)$/.t
 
 export function tasksView(data, { showStopped = false, filter = '', now = Date.now() } = {}) {
   const doc = data.work;
-  const closed = doc?.entries?.length ? closedWork(doc, doc.entries.filter((entry) => entry.kind === 'batch' && !isClosed(entry))).length : 0;
+  const closed = doc?.entries?.length ? closedWork(doc, doc.entries.filter((entry) => entry.kind !== 'fix' && !isClosed(entry))).length : 0;
   const shelf = data.tasks.filter((task) => task.stashed).sort((a, b) => b.stashed.at - a.stashed.at);
   const residue = data.tasks.filter((task) => !task.stashed && partlyCleaned(task)).sort((a, b) => b.forced.at - a.forced.at);
   const rest = data.tasks.filter((task) => !task.stashed && !partlyCleaned(task));
