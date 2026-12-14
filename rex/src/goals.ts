@@ -1,5 +1,5 @@
 import { cleanText } from './tasks.ts';
-import { addWork, changeWork, findWork, goalOf, isClosed, blockers, readWork, updateWork, workFile } from './work.ts';
+import { addWork, changeWork, describeWork, findWork, goalOf, isClosed, blockers, prLine, readWork, updateWork, workFile, workStatus } from './work.ts';
 
 // The Rex session a task's tab belongs in when its fix is in an open goal: one per goal, across repositories.
 export function goalSessionFor(name, file = workFile()) {
@@ -21,6 +21,7 @@ export const STANDING_PERMISSIONS = 'Standing permission for a goal Justin asked
 export const TASK_RULES = [
   'You are a Rex task agent working for Justin. He may log off and lose context, so keep the work moving: what he asked for is not a question of whether you may do it.',
   STANDING_PERMISSIONS,
+  'When your work waits on another PR or an open-source release, name the real blocker: run rex_sibling status for your goal plan with each PR live state, and say for example "waits on @mastra/core batch w34: #33123 open, review required", never just "waiting on the release".',
   'Decide bookkeeping with an obvious answer yourself and say what you did: a Linear ticket state that should match its PR (back to In Progress while its PR is unmerged), sequencing, merging the base branch in, rerunning flaky checks.',
   'Ask Justin with ask_user_question only for architecture or product decisions and the actions above that still need him. Every question must stand alone for someone who has not read this session: what it is and why it matters, in plain words, with no commit SHAs or internal IDs he would have to look up, and your recommendation as the first option marked (Recommended), so one word answers it. A question that fails this is logged as coordination friction.',
 ].join('\n');
@@ -59,7 +60,8 @@ export function parseSibling(params) {
     if (!PR.test(params.pr ?? '')) fail('Wait needs a canonical GitHub PR URL in pr');
     return { from: params.from, kind: 'wait', pr: params.pr };
   }
-  return fail('Kind must be ask or wait');
+  if (params.kind === 'status') return { from: params.from, kind: 'status' };
+  return fail('Kind must be ask, wait or status');
 }
 
 // Runs in the coordinator, without a model turn: delivers mechanical requests between tasks of one goal.
@@ -69,6 +71,7 @@ export async function handleSibling(params, { tasks, origin, deliver, file = wor
   const doc = readWork(file);
   const mine = goalsOf(doc, sender.name);
   if (!mine.size) return { ok: false, friction: true, text: `${sender.name} is not in a goal, so it has no siblings. Ask the coordinator with caller_ping to add its fix to a goal.` };
+  if (params.kind === 'status') return { ok: true, text: [...mine].map((id) => describeWork(doc, findWork(doc, id))).join('\n') };
   if (params.kind === 'ask') {
     const shared = [...goalsOf(doc, params.to)].map((id) => findWork(doc, id)).find((goal) => mine.has(goal.id));
     if (!shared) return { ok: false, friction: true, text: `${params.to} is not in a goal with ${sender.name}. Ask Justin in your session if it still needs to happen.` };
@@ -103,6 +106,19 @@ export async function handleSibling(params, { tasks, origin, deliver, file = wor
 
 // Only a full queue or a slow hand-off is worth retrying; anything else, such as an unattached agent, needs a person.
 export const sendOutcome = (error) => (/rejected-busy|still working on it|picked the request up/.test(error) ? 'busy' : 'gone');
+
+// A batch whose release now carries every member wakes the owner of its downstream PR once, to do the single bump.
+export function batchWakes(doc, prs = []) {
+  return doc.entries.filter((batch) => batch.kind === 'batch' && !isClosed(batch) && batch.release && batch.links.pr
+    && batch.woke !== batch.release.version && workStatus(doc, batch) === 'ready').flatMap((batch) => {
+    const task = doc.entries.find((entry) => entry.kind === 'fix' && entry.links.pr === batch.links.pr && entry.links.task)?.links.task
+      ?? prs.find((row) => row.url === batch.links.pr)?.name;
+    if (!task) return [];
+    const shipped = batch.members.map((member) => prLine(findWork(doc, member.id))).join(', ');
+    return [{ task, batch: batch.id, version: batch.release.version,
+      text: `${batch.package} ${batch.release.version} is out and carries every PR in batch ${batch.id}: ${shipped}. Bump ${batch.package} to ${batch.release.version} in ${batch.downstream ?? 'the downstream repository'} on ${batch.links.pr} now, apply what the bump needs, verify, and push. ${STANDING_PERMISSIONS}` }];
+  });
+}
 
 const signature = (entry) => [...entry.dependsOn].sort().join(' ');
 

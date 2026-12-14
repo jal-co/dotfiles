@@ -218,6 +218,10 @@ On every heartbeat, an open fix whose task declared the wait with `rex_sibling w
 
 Queuing records intent only. It never launches an agent, creates or changes a Linear issue, commits, pushes, opens a PR or cleans up, and those still need your usual approval. On a queued fix or batch in Tasks, `enter` drafts a message to the coordinator (`Start w4: …`, `Land w3: …`) that you edit and send yourself. `space` checks off a fix, batch or step, `m` moves a fix into or out of a batch, `K` dismisses a heartbeat flag, `b` starts a batch, `d` drops an entry and `u` reopens it. Releases, packages and dependencies are set through the coordinator.
 
+#### Package batches in goals
+
+When a goal needs open-source changes that ship as a package, they go in one batch per package, so one release and one downstream bump carry them all. The batch's `pr` is the downstream bump PR, its members are the open-source fixes, and downstream goal fixes depend on the batch rather than on one member. The heartbeat records each linked PR's live state (open or merged, draft, review decision, checks passing, running or failing), so a fix waiting on the batch reads `waits on @mastra/core batch w34: #33123 (open, review required, checks passing), w36 (no PR yet)`, then `every PR merged, waiting for a release that includes them`, then `released in 1.90.0-alpha.7, not landed in platform yet`. When a recorded release carries every member, the owner of the bump PR (the task linked to that PR, or the PR watcher's owner) gets one wake per release to bump the package and push. Task agents in a goal can read the same plan with `rex_sibling status`.
+
 #### Goal organizer
 
 Every heartbeat also tidies open goals, so a goal stays correct overnight without anyone:

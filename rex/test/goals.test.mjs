@@ -4,10 +4,10 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { test } from 'node:test';
-import { dueWakes, goalSessionFor, handleSibling, liveTask, organize, parseSibling, sendOutcome } from '../src/goals.ts';
+import { batchWakes, dueWakes, goalSessionFor, handleSibling, liveTask, organize, parseSibling, sendOutcome } from '../src/goals.ts';
 import { parseRequest, RequestInbox } from '../src/requests.ts';
 import { beat } from '../src/work-heartbeat.ts';
-import { addWork, changeWork, describeFriction, describeFrictionStatus, describeWork, dismissFriction, findWork, frictionStatus, linkFriction, logFriction, openFriction, readWork, updateWork } from '../src/work.ts';
+import { addWork, changeWork, describeFriction, describeFrictionStatus, describeWork, dismissFriction, findWork, frictionStatus, linkFriction, logFriction, openFriction, readWork, recordRelease, updateWork } from '../src/work.ts';
 
 const agent = join(homedir(), '.pi/agent');
 const version = readFileSync(join(agent, 'install/current-version'), 'utf8').trim();
@@ -54,7 +54,7 @@ test('sibling requests are validated before the coordinator runs them', () => {
   assert.throws(() => parseRequest(request({ from: '../b', kind: 'ask', to: 'x', request: 'y' })), /Invalid sender/);
   assert.throws(() => parseRequest(request({ from: 'b', kind: 'ask', to: 'x y', request: 'y' })), /sibling task name/);
   assert.throws(() => parseRequest(request({ from: 'b', kind: 'wait', pr: 'https://github.com/a/b/pull/0' })), /canonical GitHub PR/);
-  assert.throws(() => parseRequest(request({ from: 'b', kind: 'merge' })), /ask or wait/);
+  assert.throws(() => parseRequest(request({ from: 'b', kind: 'merge' })), /ask, wait or status/);
 });
 
 test('an ask reaches a sibling in the same goal with the standing permissions, and nobody else', async (context) => {
@@ -320,4 +320,68 @@ test('the heartbeat files routine notes in the goal changelog, cleans up closed 
   assert.deepEqual([findWork(doc, 'w6').cleanup, findWork(doc, 'w7').cleanup, findWork(doc, 'w8').cleanup], ['removed', 'kept: it has commits that are on no remote', undefined]);
   const again = await beat({ file: o.file, run, now: NOW + HOUR, organizer: { facts: () => o.facts, clean } });
   assert.deepEqual([again.decisions, cleaned.length], [[], 2], 'each closed fix is tried once');
+});
+
+const CORE = 'https://github.com/mastra-ai/mastra/pull/33123';
+const BUMP = 'https://github.com/mastra-ai/platform/pull/7032';
+
+function batchWorld(context) {
+  const w = world(context);
+  updateWork((doc) => {
+    changeWork(doc, 'w2', { pr: CORE });
+    const other = addWork(doc, { title: 'Caleb\'s core change', goal: 'w1' });
+    const batch = addWork(doc, { kind: 'batch', title: 'One core release', package: '@mastra/core', downstream: 'platform', pr: BUMP, members: ['w2', other.id] });
+    changeWork(doc, 'w3', { dependsOn: [batch.id] });
+  }, w.file);
+  return w;
+}
+
+test('a fix waiting on a batch names the package batch and each member PR\'s live state', async (context) => {
+  const { file, sent } = batchWorld(context);
+  const views = { 33123: { state: 'OPEN', isDraft: false, reviewDecision: 'REVIEW_REQUIRED', statusCheckRollup: [{ conclusion: 'SUCCESS' }, { state: 'PENDING' }] } };
+  const run = async (command, args) => {
+    if (command === 'gh' && args[1] === 'view') return JSON.stringify(views[args[2]] ?? { state: 'OPEN' });
+    if (command === 'npm') throw new Error('offline');
+    return '[]';
+  };
+  assert.match(describeWork(readWork(file), findWork(readWork(file), 'w3')), /blocked by: waits on @mastra\/core batch w8: #33123 \(not checked yet\), w7 \(no PR yet\)$/);
+  await beat({ file, run, now: Date.parse('2026-12-14T16:30:00Z') });
+  assert.deepEqual(findWork(readWork(file), 'w2').prState, { state: 'OPEN', review: 'REVIEW_REQUIRED', checks: 'running' });
+  assert.match(describeWork(readWork(file), findWork(readWork(file), 'w1')), /2\. w3 \[blocked\] Attribute runs \(task slack-identity-api\); waits on @mastra\/core batch w8: #33123 \(open, review required, checks running\), w7 \(no PR yet\)/);
+  updateWork((doc) => { changeWork(doc, 'w2', { state: 'done' }); changeWork(doc, 'w7', { state: 'done' }); }, file);
+  assert.match(describeWork(readWork(file), findWork(readWork(file), 'w3')), /waits on @mastra\/core batch w8: every PR merged, waiting for a release that includes them/);
+  assert.equal(sent.length, 0);
+});
+
+test('a batch release that carries every member wakes the downstream PR owner once', async (context) => {
+  const { file } = batchWorld(context);
+  updateWork((doc) => {
+    changeWork(doc, 'w2', { state: 'done' }); changeWork(doc, 'w7', { state: 'done', pr: 'https://github.com/mastra-ai/mastra/pull/33200' });
+    addWork(doc, { title: 'Bump core in Platform', goal: 'w1', task: 'slack-approval-api', pr: BUMP });
+  }, file);
+  const woken = [];
+  let outcome = 'busy';
+  const wake = async (task, text) => { woken.push([task, text]); return outcome; };
+  const tick = () => beat({ file, run: async () => { throw new Error('offline'); }, wake, now: Date.parse('2026-12-14T16:30:00Z') });
+  await tick();
+  assert.deepEqual(woken, [], 'nothing before the release is recorded');
+  updateWork((doc) => recordRelease(doc, 'w8', { version: '1.90.0-alpha.7', evidence: 'changelog lists #33123 and #33200', included: ['w2', 'w7'] }), file);
+  await tick();
+  assert.equal(woken.length, 1);
+  assert.equal(findWork(readWork(file), 'w8').woke, undefined, 'a busy owner is asked again');
+  outcome = 'sent';
+  const { notes } = await tick();
+  assert.match(woken[1][1], /^@mastra\/core 1\.90\.0-alpha\.7 is out and carries every PR in batch w8: #33123 \(merged\), #33200 \(merged\)\. Bump @mastra\/core to 1\.90\.0-alpha\.7 in platform on https:\/\/github\.com\/mastra-ai\/platform\/pull\/7032 now/);
+  assert.deepEqual([woken[1][0], notes.at(-1)], ['slack-approval-api', 'w8: 1.90.0-alpha.7 carries the whole batch; told slack-approval-api to bump it downstream.']);
+  await tick();
+  assert.equal(woken.length, 2, 'once per release');
+  assert.deepEqual(batchWakes(readWork(file)), []);
+});
+
+test('rex_sibling status shows a goal task its plan with the batch it waits on', async (context) => {
+  const { file } = batchWorld(context);
+  const done = await handleSibling(parseSibling({ from: 'b', kind: 'status' }), { tasks, origin: '/coord', deliver: async () => 'sent', file });
+  assert.equal(done.ok, true);
+  assert.match(done.text, /^w1 goal \[open\] Slack approvals\n {2}landing plan:/);
+  assert.match(done.text, /w3 \[blocked\] Attribute runs \(task slack-identity-api\); waits on @mastra\/core batch w8/);
 });

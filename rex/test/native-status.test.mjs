@@ -263,6 +263,7 @@ test('every task agent gets the ownership rules, and a question Justin cannot an
   assert.match(event.systemPromptOptions.sections.rex_task, /mark the PR ready for review once every check passes/);
   assert.match(event.systemPromptOptions.sections.rex_task, /back to In Progress while its PR is unmerged/);
   assert.match(event.systemPromptOptions.sections.rex_task, /no commit SHAs/);
+  assert.match(event.systemPromptOptions.sections.rex_task, /rex_sibling status .* never just "waiting on the release"/);
   await f.emit('tool_execution_start', { toolCallId: 'q1', toolName: 'ask_user_question', args: { questions: [{ question: 'Should PLTFRM-4488 go back to In Progress until 3c6c68a5aa merges?', options: [{ label: 'Yes' }, { label: 'No' }] }] } });
   await f.emit('tool_execution_start', { toolCallId: 'q2', toolName: 'ask_user_question', args: { questions: JSON.stringify([{ question: 'Ship the Slack approvals behind a flag? It lets us roll back without a deploy.', options: [{ label: 'Yes (Recommended)' }, { label: 'No' }] }]) } });
   const { friction } = JSON.parse(readFileSync(process.env.REX_WORK_FILE, 'utf8'));

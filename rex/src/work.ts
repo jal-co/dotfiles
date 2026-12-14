@@ -51,6 +51,7 @@ export function validateWork(doc) {
     if (entry.flag !== undefined) text(entry.flag.text, 500, `${entry.id} flag`);
     for (const field of ['quiet', 'cleanup']) if (entry[field] !== undefined) text(entry[field], 500, `${entry.id} ${field}`);
     if (![undefined, true].includes(entry.waiting)) fail(`${entry.id} has an invalid waiting flag.`);
+    if (entry.prState !== undefined) text(entry.prState.state, 20, `${entry.id} PR state`);
     if (entry.log !== undefined && !(entry.kind === 'goal' && Array.isArray(entry.log) && entry.log.every((row) => !Number.isNaN(Date.parse(row?.at)) && text(row.text, 500, `${entry.id} log`)))) fail(`${entry.id} has an invalid changelog.`);
     if (entry.dismissed !== undefined && !(Array.isArray(entry.dismissed) && entry.dismissed.every((url) => LINKS.pr.test(url)))) fail(`${entry.id} has invalid dismissed flags.`);
     if (entry.merged !== undefined && !Number.isSafeInteger(entry.merged.number)) fail(`${entry.id} has invalid merge evidence.`);
@@ -122,12 +123,33 @@ export function blockers(doc, entry) {
   return out;
 }
 
+const REVIEW = { REVIEW_REQUIRED: 'review required', APPROVED: 'approved', CHANGES_REQUESTED: 'changes requested' };
+
+// A fix's PR as the heartbeat last saw it, such as "#33123 (open, review required, checks passing)".
+export function prLine(fix) {
+  const number = /\/pull\/(\d+)$/.exec(fix.links.pr ?? '')?.[1];
+  if (!number) return `${fix.id} (no PR yet)`;
+  if (fix.state === 'done') return `#${number} (merged)`;
+  const seen = fix.prState;
+  if (!seen) return `#${number} (not checked yet)`;
+  return `#${number} (${[seen.state.toLowerCase(), seen.draft ? 'draft' : '', REVIEW[seen.review] ?? '', seen.checks ? `checks ${seen.checks}` : ''].filter(Boolean).join(', ')})`;
+}
+
+// Waiting on a batch means waiting on its member PRs and then its release, so name each one instead of "the release".
+function batchLine(doc, batch) {
+  const members = batch.members.map((member) => findWork(doc, member.id));
+  const where = members.every((fix) => fix.state === 'done') && members.length
+    ? batch.release ? `released in ${batch.release.version}, not landed in ${batch.downstream ?? 'its downstream'} yet` : 'every PR merged, waiting for a release that includes them'
+    : members.length ? members.map(prLine).join(', ') : 'no PRs in it yet';
+  return `waits on ${batch.package ?? 'package'} batch ${batch.id}: ${where}`;
+}
+
 function waitsOn(doc, entry) {
   const out = [];
   for (const id of entry.dependsOn) {
     const dependency = findWork(doc, id);
     if (dependency.state === 'dropped') out.push(`${id} was dropped; remove the dependency or reopen it`);
-    else if (dependency.state !== 'done') out.push(`waits on ${id} ${dependency.title} (${dependency.state})`);
+    else if (dependency.state !== 'done') out.push(dependency.kind === 'batch' ? batchLine(doc, dependency) : `waits on ${id} ${dependency.title} (${dependency.state})`);
   }
   return out;
 }

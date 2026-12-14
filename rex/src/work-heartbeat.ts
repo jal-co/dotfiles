@@ -6,7 +6,7 @@ import { promisify } from 'node:util';
 import { isConnectivityError } from './pull-request-watcher.ts';
 import { cleanText } from './tasks.ts';
 import { changeWork, frictionDue, goalOf, isClosed, logFriction, readWork, recordRelease, updateWork, workFile, workStatus } from './work.ts';
-import { dueWakes, logGoal, markWoken, organize } from './goals.ts';
+import { batchWakes, dueWakes, logGoal, markWoken, organize } from './goals.ts';
 
 const exec = promisify(execFile);
 const PR = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)$/;
@@ -59,6 +59,19 @@ async function githubRepository(repo, run) {
   return /github\.com[:/]([\w.-]+\/[\w.-]+?)(?:\.git)?$/.exec(url)?.[1];
 }
 
+const FAILING = ['FAILURE', 'ERROR', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE'];
+const PASSING = ['SUCCESS', 'NEUTRAL', 'SKIPPED'];
+
+export function prSummary(pr) {
+  const results = (pr.statusCheckRollup ?? []).map((check) => check.conclusion || check.state);
+  const checks = !results.length ? undefined : results.some((result) => FAILING.includes(result)) ? 'failing' : results.every((result) => PASSING.includes(result)) ? 'passing' : 'running';
+  const seen = { state: pr.state };
+  if (pr.isDraft) seen.draft = true;
+  if (pr.reviewDecision) seen.review = pr.reviewDecision;
+  if (checks) seen.checks = checks;
+  return seen;
+}
+
 async function checkFixes(doc, { run, now, searched, errors }) {
   const facts = [];
   let budget = SEARCHES_PER_TICK;
@@ -71,7 +84,8 @@ async function checkFixes(doc, { run, now, searched, errors }) {
 async function checkFix(fix, { run, now, searched, facts, budget }) {
   const linked = PR.exec(fix.links.pr ?? '');
   if (linked) {
-    const pr = JSON.parse(await run('gh', ['pr', 'view', linked[2], '-R', linked[1], '--json', 'state,mergedAt,mergeCommit']));
+    const pr = JSON.parse(await run('gh', ['pr', 'view', linked[2], '-R', linked[1], '--json', 'state,mergedAt,mergeCommit,isDraft,reviewDecision,statusCheckRollup']));
+    facts.push({ type: 'pr', id: fix.id, seen: prSummary(pr) });
     if (pr.state === 'MERGED') facts.push({ type: 'merged', id: fix.id, pr: fix.links.pr, number: Number(linked[2]), at: pr.mergedAt, sha: pr.mergeCommit?.oid });
     if (pr.state === 'CLOSED') facts.push({ type: 'flag', id: fix.id, pr: fix.links.pr, text: `PR #${linked[2]} was closed without merging` });
     return budget;
@@ -161,6 +175,10 @@ function apply(doc, facts, at) {
   for (const fact of facts) {
     const entry = doc.entries.find((row) => row.id === fact.id);
     if (!entry || isClosed(entry)) continue;
+    if (fact.type === 'pr') {
+      if (JSON.stringify(entry.prState) !== JSON.stringify(fact.seen)) entry.prState = fact.seen;
+      continue;
+    }
     if (fact.type === 'merged') {
       if (fact.link && entry.links.pr) continue;
       if (!fact.link && entry.links.pr !== fact.pr) continue;
@@ -228,6 +246,17 @@ async function wakeWaiters(file, wake, notes, errors, decisions) {
   }
 }
 
+async function wakeBatchOwners(file, wake, prs, notes, errors, decisions) {
+  for (const due of batchWakes(readWork(file), prs)) {
+    let outcome;
+    try { outcome = await wake(due.task, due.text); } catch (error) { errors.push(`waking ${due.task}: ${reason(error)}`); continue; }
+    if (outcome === 'busy') continue;
+    updateWork((doc) => { doc.entries.find((row) => row.id === due.batch).woke = due.version; }, file);
+    if (outcome === 'sent') notes.push(`${due.batch}: ${due.version} carries the whole batch; told ${due.task} to bump it downstream.`);
+    else decisions.push(`${due.batch}: ${due.version} carries the whole batch, but ${due.task} is not running to do the bump.`);
+  }
+}
+
 const CLEAN_WITHIN = 7 * 86_400_000;
 
 // A closed fix whose task has no PR and no other open work, so nothing else will ever clean it up.
@@ -272,6 +301,7 @@ export async function beat({ file = workFile(), run = command, now = Date.now(),
   if (batchFacts.length) notes.push(...updateWork((doc) => apply(doc, batchFacts, at), file).result);
   const decisions = [];
   if (wake) await wakeWaiters(file, wake, notes, errors, decisions);
+  if (wake) await wakeBatchOwners(file, wake, organizer?.facts().prs, notes, errors, decisions);
   if (organizer) await tidyGoals(file, organizer, notes, decisions, now);
   const friction = frictionDue(readWork(file), now) && updateWork((doc) => frictionDue(doc, now), file).result;
   return { notes, errors, friction, decisions };
