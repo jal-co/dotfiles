@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { processBirth } from '../src/tasks.ts';
 import { addWork, batchOf, blockers, changeWork, describeWork, findWork, goalOf, readWork, recordRelease, updateWork, workStatus, workSummary } from '../src/work.ts';
 
 const fixture = (context) => {
@@ -70,10 +71,39 @@ test('a lock held by a live process blocks instead of racing', (context) => {
   assert.equal(readWork(file).entries.length, 1);
 });
 
+test('a holder whose lock was taken over writes nothing and leaves the other holder\'s lock in place', (context) => {
+  const file = fixture(context);
+  updateWork((doc) => addWork(doc, { title: 'one' }), file);
+  const other = JSON.stringify({ pid: process.pid, birth: processBirth(process.pid), token: 'someone else' });
+  assert.throws(() => updateWork((doc) => { addWork(doc, { title: 'lost?' }); writeFileSync(`${file}.lock`, other); }, file), /took the work queue lock while this change ran, so nothing was written/);
+  assert.equal(readWork(file).entries.length, 1);
+  assert.equal(readFileSync(`${file}.lock`, 'utf8'), other, 'only a holder removes its own lock');
+  assert.deepEqual(readdirSync(join(file, '..')).sort(), ['work.json', 'work.json.lock']);
+});
+
+test('a stale lock is judged again after it is moved aside, so a newer live lock is put back, not deleted', (context) => {
+  const file = fixture(context);
+  const live = JSON.stringify({ pid: process.pid, birth: processBirth(process.pid), token: 'live' });
+  writeFileSync(`${file}.lock`, live);
+  assert.throws(() => updateWork((doc) => addWork(doc, { title: 'x' }), file, 50), /work queue is busy/);
+  assert.equal(readFileSync(`${file}.lock`, 'utf8'), live);
+  assert.deepEqual(readdirSync(join(file, '..')).sort(), ['work.json.lock'], 'no aside files are left behind');
+});
+
+test('a lock older than its lease is reclaimed even when its owner still runs', (context) => {
+  const file = fixture(context);
+  writeFileSync(`${file}.lock`, JSON.stringify({ pid: process.pid, birth: processBirth(process.pid), token: 'orphaned' }));
+  const old = new Date(Date.now() - 60_000);
+  utimesSync(`${file}.lock`, old, old);
+  updateWork((doc) => addWork(doc, { title: 'after an orphaned lock' }), file);
+  assert.equal(readWork(file).entries.length, 1);
+  assert.ok(!existsSync(`${file}.lock`));
+});
+
 test('concurrent writers in separate processes never lose an update', async (context) => {
   const file = fixture(context);
   const source = new URL('../src/work.ts', import.meta.url).href;
-  const script = `const { addWork, updateWork } = await import(${JSON.stringify(source)}); for (let i = 0; i < 15; i += 1) updateWork((doc) => addWork(doc, { title: 'from ' + process.pid + ' #' + i }), process.argv[1], 10_000);`;
+  const script = `const { addWork, updateWork } = await import(${JSON.stringify(source)}); for (let i = 0; i < 15; i += 1) for (;;) { try { updateWork((doc) => addWork(doc, { title: 'from ' + process.pid + ' #' + i }), process.argv[1], 10_000); break; } catch (error) { if (!/took the work queue lock/.test(error.message)) throw error; } }`;
   const run = () => new Promise((resolve, reject) => {
     const child = spawn(process.execPath, ['--input-type=module', '-e', script, file], { stdio: ['ignore', 'ignore', 'pipe'] });
     let error = '';

@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -395,22 +395,44 @@ export function readWork(file = workFile()) {
 
 const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
+// Writes hold the lock for milliseconds, so an older lock was orphaned, for example by a put-back that raced its owner's exit.
+const LOCK_LEASE = 30_000;
+
 function staleLock(lock) {
+  let owner;
   try {
-    const owner = JSON.parse(readFileSync(lock, 'utf8'));
-    return processBirth(owner.pid) !== owner.birth;
+    if (Date.now() - statSync(lock).mtimeMs > LOCK_LEASE) return true;
+    owner = JSON.parse(readFileSync(lock, 'utf8'));
   } catch {
     try { return Date.now() - statSync(lock).mtimeMs > 5_000; } catch { return false; }
   }
+  // kill(0) decides whether the owner exists; ps can come back empty under load, which must not read as a dead owner.
+  try { process.kill(owner.pid, 0); } catch (error) { if (error.code === 'ESRCH') return true; }
+  const birth = processBirth(owner.pid);
+  return birth !== null && birth !== owner.birth;
 }
+
+// A lock judged stale is first moved aside and judged again there: by then the path may hold a newer
+// holder's lock, and deleting it by path would let two writers in at once.
+function reclaim(lock) {
+  const aside = `${lock}.${randomUUID()}.stale`;
+  try { renameSync(lock, aside); } catch { return; }
+  if (!staleLock(aside)) {
+    // A live holder's lock is put back; if another writer took the path meanwhile, the holder's commit check stops it.
+    try { linkSync(aside, lock); } catch {}
+  }
+  unlinkSync(aside);
+}
+
+const holds = (lock, owner) => { try { return readFileSync(lock, 'utf8') === owner; } catch { return false; } };
 
 export function updateWork(change, file = workFile(), wait = 2_000) {
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   const lock = `${file}.lock`;
-  const owner = JSON.stringify({ pid: process.pid, birth: processBirth(process.pid) });
+  const owner = JSON.stringify({ pid: process.pid, birth: processBirth(process.pid), token: randomUUID() });
   for (const deadline = Date.now() + wait; ;) {
     try { writeFileSync(lock, owner, { flag: 'wx', mode: 0o600 }); break; } catch (error) { if (error.code !== 'EEXIST') throw error; }
-    if (staleLock(lock)) { try { unlinkSync(lock); } catch {} continue; }
+    if (staleLock(lock)) { reclaim(lock); continue; }
     if (Date.now() > deadline) fail(`The work queue is busy; another process holds ${lock}. Try again.`);
     pause(25);
   }
@@ -420,9 +442,13 @@ export function updateWork(change, file = workFile(), wait = 2_000) {
     validateWork(doc);
     const temporary = `${file}.${randomUUID()}.tmp`;
     writeFileSync(temporary, `${JSON.stringify(doc, null, 2)}\n`, { mode: 0o600, flag: 'wx' });
+    if (!holds(lock, owner)) {
+      unlinkSync(temporary);
+      fail('Another process took the work queue lock while this change ran, so nothing was written. Try again.');
+    }
     renameSync(temporary, file);
     return { doc, result };
   } finally {
-    unlinkSync(lock);
+    if (holds(lock, owner)) unlinkSync(lock);
   }
 }
