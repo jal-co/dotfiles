@@ -222,6 +222,8 @@ Queuing records intent only. It never launches an agent, creates or changes a Li
 
 When a goal needs open-source changes that ship as a package, they go in one batch per package, so one release and one downstream bump carry them all. The batch's `pr` is the downstream bump PR, its members are the open-source fixes, and downstream goal fixes depend on the batch rather than on one member. The heartbeat records each linked PR's live state (open or merged, draft, review decision, checks passing, running or failing), so a fix waiting on the batch reads `waits on @mastra/core batch w34: #33123 (open, review required, checks passing), w36 (no PR yet)`, then `every PR merged, waiting for a release that includes them`, then `released in 1.90.0-alpha.7, not landed in platform yet`. When a recorded release carries every member, the owner of the bump PR (the task linked to that PR, or the PR watcher's owner) gets one wake per release to bump the package and push. Task agents in a goal can read the same plan with `rex_sibling status`.
 
+Every PR a task agent opens with a successful `gh pr create`, in any repository, is recorded on that task's newest open fix by the agent itself, from the command's output. The first becomes the fix's `pr`; later ones go to its `opened` list, which the heartbeat keeps in live state. The goal plan lists them (`also opened mastra#33206 (merged), platform#7032 (open, draft)`), and the command center counts them, so the coordinator can see every PR the goal's tasks opened without asking anyone. PRs on managed task branches are also found by the PR watcher, as before.
+
 #### Goal organizer
 
 Every heartbeat also tidies open goals, so a goal stays correct overnight without anyone:

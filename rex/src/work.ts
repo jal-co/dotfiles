@@ -52,6 +52,7 @@ export function validateWork(doc) {
     for (const field of ['quiet', 'cleanup']) if (entry[field] !== undefined) text(entry[field], 500, `${entry.id} ${field}`);
     if (![undefined, true].includes(entry.waiting)) fail(`${entry.id} has an invalid waiting flag.`);
     if (entry.prState !== undefined) text(entry.prState.state, 20, `${entry.id} PR state`);
+    if (entry.opened !== undefined && !(Array.isArray(entry.opened) && entry.opened.every((row) => LINKS.pr.test(row?.url)))) fail(`${entry.id} has an invalid list of opened PRs.`);
     if (entry.log !== undefined && !(entry.kind === 'goal' && Array.isArray(entry.log) && entry.log.every((row) => !Number.isNaN(Date.parse(row?.at)) && text(row.text, 500, `${entry.id} log`)))) fail(`${entry.id} has an invalid changelog.`);
     if (entry.dismissed !== undefined && !(Array.isArray(entry.dismissed) && entry.dismissed.every((url) => LINKS.pr.test(url)))) fail(`${entry.id} has invalid dismissed flags.`);
     if (entry.merged !== undefined && !Number.isSafeInteger(entry.merged.number)) fail(`${entry.id} has invalid merge evidence.`);
@@ -133,6 +134,21 @@ export function prLine(fix) {
   const seen = fix.prState;
   if (!seen) return `#${number} (not checked yet)`;
   return `#${number} (${[seen.state.toLowerCase(), seen.draft ? 'draft' : '', REVIEW[seen.review] ?? '', seen.checks ? `checks ${seen.checks}` : ''].filter(Boolean).join(', ')})`;
+}
+
+// A task's PRs in other repositories, such as "mastra#33206 (merged)".
+const openedLine = (row) => `${/github\.com\/[\w.-]+\/([\w.-]+)\//.exec(row.url)[1]}${prLine({ id: '', links: { pr: row.url }, prState: row.seen, state: row.seen?.state === 'MERGED' ? 'done' : 'open' })}`;
+export const openedPrs = (fix) => (fix.opened ?? []).map(openedLine).join(', ');
+
+// Records a PR a task opened on that task's newest open fix: as its PR when it has none, otherwise in its opened list.
+export function recordOpenedPr(doc, task, url, now = new Date().toISOString()) {
+  if (!LINKS.pr.test(url)) return undefined;
+  const fix = doc.entries.filter((entry) => entry.kind === 'fix' && !isClosed(entry) && entry.links.task === task)
+    .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)))[0];
+  if (!fix || fix.links.pr === url || fix.opened?.some((row) => row.url === url)) return fix;
+  if (fix.links.pr) fix.opened = [...(fix.opened ?? []), { url }]; else fix.links.pr = url;
+  fix.updatedAt = now;
+  return fix;
 }
 
 // Waiting on a batch means waiting on its member PRs and then its release, so name each one instead of "the release".
@@ -375,6 +391,7 @@ export function describeWork(doc, entry) {
   const lines = [`${entry.id} ${entry.kind} [${workStatus(doc, entry)}] ${entry.title}${links.length ? ` (${links.join(', ')})` : ''}`];
   if (entry.note) lines.push(`  note: ${entry.note}`);
   if (entry.flag) lines.push(`  check: ${entry.flag.text} (${entry.flag.pr ?? 'no link'})`);
+  if (entry.opened?.length) lines.push(`  also opened: ${openedPrs(entry)}`);
   if (entry.kind === 'batch') {
     if (entry.package || entry.downstream) lines.push(`  delivers ${entry.package ?? 'a package'} to ${entry.downstream ?? 'its downstream repository'}`);
     const members = entry.members.map((member) => {
@@ -391,7 +408,8 @@ export function describeWork(doc, entry) {
       const fix = findWork(doc, member.id);
       const links = ['task', 'pr', 'issue'].flatMap((key) => (fix.links[key] ? [`${key} ${fix.links[key]}`] : []));
       const waits = isClosed(fix) ? [] : blockers(doc, fix);
-      lines.push(`    ${index + 1}. ${fix.id} [${workStatus(doc, fix)}] ${fix.title}${links.length ? ` (${links.join(', ')})` : ''}${waits.length ? `; ${waits.join('; ')}` : ''}`);
+      const opened = openedPrs(fix);
+      lines.push(`    ${index + 1}. ${fix.id} [${workStatus(doc, fix)}] ${fix.title}${links.length ? ` (${links.join(', ')})` : ''}${opened ? `; also opened ${opened}` : ''}${waits.length ? `; ${waits.join('; ')}` : ''}`);
     });
   }
   if (entry.dependsOn.length) lines.push(`  depends on: ${entry.dependsOn.join(', ')}`);

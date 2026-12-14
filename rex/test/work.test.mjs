@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { processBirth } from '../src/tasks.ts';
-import { addWork, batchOf, blockers, changeWork, describeWork, findWork, goalOf, readWork, recordRelease, updateWork, workStatus, workSummary } from '../src/work.ts';
+import { addWork, batchOf, blockers, changeWork, describeWork, findWork, goalOf, readWork, recordOpenedPr, recordRelease, updateWork, workStatus, workSummary } from '../src/work.ts';
 
 const fixture = (context) => {
   const dir = mkdtempSync(join(tmpdir(), 'rex-work-'));
@@ -235,4 +235,28 @@ test('a goal orders its fixes as a landing plan, owns each fix once and closes o
   assert.equal(goalOf(readWork(file), 'w2'), undefined);
   updateWork((d) => { changeWork(d, 'w2', { state: 'done' }); changeWork(d, 'w3', { state: 'done' }); changeWork(d, 'w1', { state: 'done' }); }, file);
   assert.equal(findWork(readWork(file), 'w1').state, 'done');
+});
+
+test('a PR a task opened lands on its newest open fix, and extra ones are listed with their state in the goal plan', (context) => {
+  const file = fixture(context);
+  const core = 'https://github.com/mastra-ai/mastra/pull/33123';
+  const dm = 'https://github.com/mastra-ai/mastra/pull/33206';
+  const bump = 'https://github.com/mastra-ai/platform/pull/7032';
+  updateWork((doc) => {
+    const goal = addWork(doc, { kind: 'goal', title: 'Slack approvals' });
+    addWork(doc, { title: 'Old closed work', task: 'slack-approval-api', state: 'done' });
+    addWork(doc, { title: 'Approvals', task: 'slack-approval-api', goal: goal.id }, '2026-12-14T10:00:00.000Z');
+  }, file);
+  assert.equal(updateWork((doc) => recordOpenedPr(doc, 'nobody', core), file).result, undefined);
+  assert.equal(updateWork((doc) => recordOpenedPr(doc, 'slack-approval-api', 'not a url'), file).result, undefined);
+  for (const url of [core, dm, bump, dm, core]) updateWork((doc) => recordOpenedPr(doc, 'slack-approval-api', url), file);
+  let doc = readWork(file);
+  assert.equal(findWork(doc, 'w3').links.pr, core);
+  assert.deepEqual(findWork(doc, 'w3').opened, [{ url: dm }, { url: bump }], 'each PR once, the first as the fix PR');
+  assert.equal(findWork(doc, 'w2').links.pr, undefined, 'a closed fix is left alone');
+  updateWork((d) => { findWork(d, 'w3').opened[0].seen = { state: 'MERGED' }; findWork(d, 'w3').opened[1].seen = { state: 'OPEN', draft: true }; }, file);
+  doc = readWork(file);
+  assert.match(describeWork(doc, findWork(doc, 'w1')), /1\. w3 \[open\] Approvals \(task slack-approval-api, pr https:\/\/github\.com\/mastra-ai\/mastra\/pull\/33123\); also opened mastra#33206 \(merged\), platform#7032 \(open, draft\)/);
+  assert.match(describeWork(doc, findWork(doc, 'w3')), /\n {2}also opened: mastra#33206 \(merged\), platform#7032 \(open, draft\)/);
+  assert.throws(() => updateWork((d) => { findWork(d, 'w3').opened.push({ url: 'nope' }); }, file), /invalid list of opened PRs/);
 });

@@ -54,6 +54,7 @@ function workMeta(item, now) {
     item.work.landed !== undefined ? `${item.work.landed}/${entry.members.length} landed` : '',
     included ? `in ${included}` : '',
     entry.links.pr ? pullNumber(entry.links.pr) : '',
+    entry.opened?.length ? `+${entry.opened.length} more PR${entry.opened.length === 1 ? '' : 's'}` : '',
     entry.links.issue && !entry.links.issue.startsWith('https://') ? entry.links.issue : '',
     entry.links.task ? `task ${entry.links.task}` : '',
     ago(entry.updatedAt, now),

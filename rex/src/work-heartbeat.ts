@@ -82,6 +82,10 @@ async function checkFixes(doc, { run, now, searched, errors }) {
 }
 
 async function checkFix(fix, { run, now, searched, facts, budget }) {
+  for (const row of fix.opened ?? []) {
+    const [, repo, number] = PR.exec(row.url);
+    facts.push({ type: 'opened', id: fix.id, url: row.url, seen: prSummary(JSON.parse(await run('gh', ['pr', 'view', number, '-R', repo, '--json', 'state,isDraft,reviewDecision,statusCheckRollup']))) });
+  }
   const linked = PR.exec(fix.links.pr ?? '');
   if (linked) {
     const pr = JSON.parse(await run('gh', ['pr', 'view', linked[2], '-R', linked[1], '--json', 'state,mergedAt,mergeCommit,isDraft,reviewDecision,statusCheckRollup']));
@@ -177,6 +181,11 @@ function apply(doc, facts, at) {
   for (const fact of facts) {
     const entry = doc.entries.find((row) => row.id === fact.id);
     if (!entry || isClosed(entry)) continue;
+    if (fact.type === 'opened') {
+      const row = entry.opened?.find((opened) => opened.url === fact.url);
+      if (row && JSON.stringify(row.seen) !== JSON.stringify(fact.seen)) row.seen = fact.seen;
+      continue;
+    }
     if (fact.type === 'pr') {
       if (JSON.stringify(entry.prState) !== JSON.stringify(fact.seen)) entry.prState = fact.seen;
       continue;

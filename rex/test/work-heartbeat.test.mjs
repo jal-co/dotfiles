@@ -313,3 +313,12 @@ test('a batch with a member PR still open gets no release check, so nothing is f
   assert.ok(state.calls.some((call) => call.startsWith('npm view @mastra/playground-ui@')), 'checked once every member merged');
   assert.match(after.notes.join('\n'), /w3 Update Platform playground: missing: npm records no source commit for @mastra\/playground-ui@71\.0\.0-alpha\.3/);
 });
+
+test('PRs a task opened elsewhere keep their live state on the fix', async (context) => {
+  const { state, file, tick } = world(context);
+  state.prs[101] = { state: 'OPEN' };
+  state.prs[33206] = { state: 'MERGED', statusCheckRollup: [{ conclusion: 'SUCCESS' }] };
+  updateWork((doc) => { findWork(doc, 'w1').opened = [{ url: 'https://github.com/mastra-ai/mastra/pull/33206' }]; }, file);
+  await tick();
+  assert.deepEqual(findWork(readWork(file), 'w1').opened, [{ url: 'https://github.com/mastra-ai/mastra/pull/33206', seen: { state: 'MERGED', checks: 'passing' } }]);
+});

@@ -5,7 +5,7 @@ import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { readModules } from './module-config.ts';
 import { registerSibling } from './sibling.ts';
 import { questionProblems, TASK_RULES } from './goals.ts';
-import { logFriction, updateWork } from './work.ts';
+import { logFriction, recordOpenedPr, updateWork } from './work.ts';
 import { processBirth, processCommand, writeAgentIdentity } from './tasks.ts';
 
 type Status = 'idle' | 'working' | 'blocked' | 'done' | 'error';
@@ -36,6 +36,15 @@ export default async function rexTask(pi: ExtensionAPI) {
   const asked = (args) => {
     const first = questionsOf(args)[0];
     return firstLine(String(first?.header || first?.question || ''));
+  };
+  // Every PR a task opens, in any repository, lands on its fix, so nobody has to ask Justin which PRs exist.
+  const commands = new Map<string, string>();
+  const recordPrs = (command: string | undefined, result) => {
+    if (!process.env.PI_SUBAGENT_NAME || !/\bgh\s+pr\s+create\b/.test(command ?? '')) return;
+    const output = (result?.content ?? []).map((part) => part.text ?? '').join('\n');
+    for (const url of new Set(output.match(/https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/[1-9]\d*/g) ?? [])) {
+      try { updateWork((doc) => recordOpenedPr(doc, process.env.PI_SUBAGENT_NAME, url)); } catch {}
+    }
   };
   const judge = (args) => {
     if (!process.env.PI_SUBAGENT_ID) return;
@@ -92,6 +101,7 @@ export default async function rexTask(pi: ExtensionAPI) {
       emit('working', 'Working');
     }),
     pi.on('tool_execution_start', (event) => {
+      if (process.env.PI_SUBAGENT_ID && event.toolName === 'bash') commands.set(event.toolCallId, String(event.args?.command ?? ''));
       if (event.toolName === 'ask_user_question') {
         questions.set(event.toolCallId, asked(event.args));
         judge(event.args);
@@ -100,6 +110,10 @@ export default async function rexTask(pi: ExtensionAPI) {
     }),
     pi.on('tool_execution_end', (event) => {
       questions.delete(event.toolCallId);
+      if (commands.has(event.toolCallId)) {
+        if (!event.isError) recordPrs(commands.get(event.toolCallId), event.result);
+        commands.delete(event.toolCallId);
+      }
       if (event.toolName === 'caller_ping' && !event.isError) blocked = true;
       update(event.toolName);
     }),

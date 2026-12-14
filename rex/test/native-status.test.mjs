@@ -269,3 +269,18 @@ test('every task agent gets the ownership rules, and a question Justin cannot an
   const { friction } = JSON.parse(readFileSync(process.env.REX_WORK_FILE, 'utf8'));
   assert.deepEqual(friction.map((row) => [row.kind, row.task, row.text]), [['interrupt', 'slack-identity-api', 'Asked Justin a question that quotes a commit SHA and has no recommendation: Should PLTFRM-4488 go back to In Progress until 3c6c68a5aa merges?']]);
 });
+
+test('a PR a task agent opens with gh pr create is recorded on its fix, in any repository', async (context) => {
+  const f = await fixture(context, true);
+  const { addWork, readWork, updateWork } = await import('../src/work.ts');
+  updateWork((doc) => addWork(doc, { title: 'Approvals', task: 'slack-identity-api', pr: 'https://github.com/mastra-ai/platform/pull/7082' }));
+  await f.emit('session_start');
+  const run = async (id, command, text, isError = false) => {
+    await f.emit('tool_execution_start', { toolCallId: id, toolName: 'bash', args: { command } });
+    await f.emit('tool_execution_end', { toolCallId: id, toolName: 'bash', isError, result: { content: [{ type: 'text', text }] } });
+  };
+  await run('a', 'cd ~/dev/mastra && gh pr create --draft --title x --body y', 'Creating draft pull request\nhttps://github.com/mastra-ai/mastra/pull/33206\n');
+  await run('b', 'gh pr view 33300 --json url', 'https://github.com/mastra-ai/mastra/pull/33300');
+  await run('c', 'gh pr create --title z', 'https://github.com/mastra-ai/mastra/pull/33400', true);
+  assert.deepEqual(readWork().entries[0].opened, [{ url: 'https://github.com/mastra-ai/mastra/pull/33206' }], 'only a successful gh pr create counts');
+});
