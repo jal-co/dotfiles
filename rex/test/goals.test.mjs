@@ -4,7 +4,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { test } from 'node:test';
-import { batchWakes, dueWakes, goalSessionFor, handleSibling, liveTask, organize, parseSibling, sendOutcome } from '../src/goals.ts';
+import { batchWakes, dueWakes, goalSessionFor, handleSibling, liveTask, organize, parseSibling, questionProblems, sendOutcome } from '../src/goals.ts';
 import { parseRequest, RequestInbox } from '../src/requests.ts';
 import { beat } from '../src/work-heartbeat.ts';
 import { addWork, changeWork, describeFriction, describeFrictionStatus, describeWork, dismissFriction, findWork, frictionStatus, linkFriction, logFriction, openFriction, readWork, recordRelease, updateWork } from '../src/work.ts';
@@ -45,6 +45,13 @@ function world(context) {
 test('the newest live record owns a task name', () => {
   assert.equal(liveTask(tasks, '/coord', 'slack-approval-api').id, 'a');
   assert.equal(liveTask(tasks, '/elsewhere', 'slack-approval-api'), undefined);
+});
+
+test('a commit SHA is flagged, but a UUID or an ID inside a URL is not', () => {
+  const ask = (question) => questionProblems({ question, options: [{ label: 'Yes (Recommended)' }] });
+  assert.deepEqual(ask('Open https://platform.app.localhost/orgs/org_01M89F4EPWD7SSQSB33DKAY16A/agents/462334c4-4f20-45f3-b50e-82bf70c8b093/chat?settings=tools and try it.'), []);
+  assert.deepEqual(ask('Run 462334c4-4f20-45f3-b50e-82bf70c8b093 again?'), []);
+  assert.deepEqual(ask('Should this wait until 3c6c68a5aa merges?'), ['quotes a commit SHA']);
 });
 
 test('sibling requests are validated before the coordinator runs them', () => {

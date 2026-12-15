@@ -32,12 +32,14 @@ export const TASK_RULES = [
 ].join('\n');
 
 const SHA = /\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b/i;
+// A URL opens in one click and a UUID is not a commit, so neither is a SHA he would have to look up.
+const NOT_SHA = /\bhttps?:\/\/\S+|\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
 
 // What makes a question to Justin an interruption instead of a decision he can make in one word.
 export function questionProblems(question) {
   const text = `${question?.question ?? ''} ${question?.context ?? ''}`;
   const problems = [];
-  if (SHA.test(text)) problems.push('quotes a commit SHA');
+  if (SHA.test(text.replace(NOT_SHA, ' '))) problems.push('quotes a commit SHA');
   const options = Array.isArray(question?.options) ? question.options : [];
   if (!options.some((option) => /\(Recommended\)/i.test(String(option?.label ?? option))) && !/recommend/i.test(text)) problems.push('has no recommendation');
   return problems;
