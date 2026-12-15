@@ -120,6 +120,9 @@
         "desktop"
       ],
       "description": "pen.dev design canvas: read skills, inspect and edit open .pen documents"
+    },
+    "nango": {
+      "url": "https://mcp.nango.dev/mcp"
     }
   }
 }
