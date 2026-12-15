@@ -134,8 +134,7 @@ const PR_CREATE_FLAGS = new Map([
   ["--base", true], ["-B", true], ["--head", true], ["-H", true], ["--label", true], ["-l", true],
 ]);
 
-function draftForOwnBranch(args: string[], branch: string): boolean {
-  let draft = false;
+function createsForOwnBranch(args: string[], branch: string): boolean {
   for (let index = 0; index < args.length; index++) {
     const [flag, inline] = args[index].startsWith("--") && args[index].includes("=")
       ? [args[index].slice(0, args[index].indexOf("=")), args[index].slice(args[index].indexOf("=") + 1)]
@@ -143,14 +142,13 @@ function draftForOwnBranch(args: string[], branch: string): boolean {
     if (!PR_CREATE_FLAGS.has(flag)) return false;
     if (!PR_CREATE_FLAGS.get(flag)) {
       if (inline !== undefined) return false;
-      if (flag === "--draft" || flag === "-d") draft = true;
       continue;
     }
     const value = inline ?? args[++index];
     if (value === undefined) return false;
     if ((flag === "--head" || flag === "-H") && value !== branch) return false;
   }
-  return draft;
+  return true;
 }
 
 function standingStep(words: string[], checkout: TaskCheckout, cwd: string): boolean {
@@ -169,7 +167,7 @@ function standingStep(words: string[], checkout: TaskCheckout, cwd: string): boo
   if (tool === "gh" && sub === "pr") {
     const [action, ...rest] = args;
     if (action === "ready") return rest.length === 0 || (rest.length === 1 && rest[0] === checkout.branch);
-    return action === "create" && draftForOwnBranch(rest, checkout.branch);
+    return action === "create" && createsForOwnBranch(rest, checkout.branch);
   }
   return false;
 }

@@ -205,7 +205,7 @@ The command must consist only of these steps, joined by `&&`, `||`, `;` or newli
 - `git commit`, except `--amend`
 - `git push` to `origin` with only `-u`, `-q` or `-v`, targeting the task branch (`<branch>`, `HEAD`, `HEAD:<branch>`), or a bare push whose `@{push}` is `origin/<branch>`
 - `git merge` of the task's recorded base ref, with `--no-edit`, `--no-ff` or `--ff`
-- `gh pr create --draft` with title, body, base, label and fill flags, and `--head` only for the task branch
+- `gh pr create`, draft or not, with title, body, base, label and fill flags, and `--head` only for the task branch
 - `gh pr ready` for the current branch
 - `cd` into the checkout
 

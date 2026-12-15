@@ -263,7 +263,7 @@ test('every task agent gets the ownership rules, and a question Justin cannot an
   await f.emit('session_start');
   const event = { systemPromptOptions: { sections: {} } };
   await f.emit('before_agent_start', event);
-  assert.match(event.systemPromptOptions.sections.rex_task, /mark the PR ready for review once every check passes/);
+  assert.match(event.systemPromptOptions.sections.rex_task, /open it as a regular PR, not a draft, unless it waits on a package bump.*mark a draft ready for review once every check passes/);
   assert.match(event.systemPromptOptions.sections.rex_task, /back to In Progress while its PR is unmerged/);
   assert.match(event.systemPromptOptions.sections.rex_task, /no commit SHAs/);
   assert.match(event.systemPromptOptions.sections.rex_task, /rex_sibling status .* never just "waiting on the release"/);

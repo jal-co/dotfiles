@@ -35,6 +35,7 @@ test("standing permission approves routine steps on the task's own branch", (t) 
     "git fetch origin && git merge --no-edit origin/main",
     "gh pr create --draft --title 'fix retry' --body-file body.md --base main",
     "gh pr create -d --head task/fix-retry --fill",
+    "gh pr create --title 'fix retry' --body-file body.md",
     "gh pr ready",
     `cd ${repo} && git status && git commit -m x`,
   ]) assert.equal(standingApproval(command, repo, checkout), true, command);
@@ -57,7 +58,6 @@ test("standing permission never covers dangerous or foreign steps", (t) => {
     "git reset --hard origin/main",
     "git merge some-other-branch",
     "gh pr merge --squash",
-    "gh pr create --title 'not a draft'",
     "gh pr create --draft --reviewer someone",
     "gh pr create --draft=false",
     "gh pr create --draft --head other-branch",
