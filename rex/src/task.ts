@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { readModules } from './module-config.ts';
+import { registerFollowUpGuard } from './follow-up.ts';
 import { registerSibling } from './sibling.ts';
 import { registerTeardown } from './teardown.ts';
 import { goalSessionFor, questionProblems, TASK_RULES } from './goals.ts';
@@ -154,6 +155,7 @@ export default async function rexTask(pi: ExtensionAPI) {
   if (process.env.PI_SUBAGENT_ID) {
     registerSibling(pi, process.env.PI_SUBAGENT_ID);
     registerTeardown(pi, process.env.PI_SUBAGENT_ID);
+    registerFollowUpGuard(pi);
     pi.on('before_agent_start', (event) => {
       if (event.systemPromptOptions?.sections) event.systemPromptOptions.sections.rex_task = TASK_RULES;
       // Checked every turn, because the coordinator can add a running task's fix to a goal.

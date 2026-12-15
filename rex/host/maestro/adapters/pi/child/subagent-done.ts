@@ -7,6 +7,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Box, Text } from "@earendil-works/pi-tui";
 import { Type } from "@sinclair/typebox";
 import { writeFileSync } from "node:fs";
+import { FOLLOW_UP_MARK } from "../../../../../src/follow-up.ts";
 import {
 	appendPersistentTaskEvent,
 	consumePersistentTaskInbox,
@@ -442,7 +443,7 @@ export default function (pi: ExtensionAPI) {
 					return;
 				}
 				currentTask = inbox.task;
-				pi.sendUserMessage(inbox.message);
+				pi.sendUserMessage(`${FOLLOW_UP_MARK}\n\n${inbox.message}`);
 			} catch {
 				// A malformed or transiently unavailable inbox must not kill the poller.
 			}
