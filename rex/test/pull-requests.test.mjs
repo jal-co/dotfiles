@@ -530,6 +530,28 @@ test('new reviews, comments, failing checks and conflicts go to the owning task 
   assert.ok(f.queries.some((args) => args[1] === 'view' && args.at(-1).includes('reviews,comments,statusCheckRollup,mergeable')));
 });
 
+test('a conflict the owner resolved before delivery is rechecked and not sent', async (context) => {
+  context.mock.timers.enable({ apis: ['Date'] });
+  const f = fixture();
+  const sent = [];
+  let live = 'MERGEABLE';
+  const query = async (args) => (args.at(-1) === 'mergeable' ? { mergeable: live } : f.options.query(args));
+  const watcher = new PullRequestWatcher({ ...f.options, query, deliver: async (row, message) => { sent.push(message); return 'sent'; } });
+  context.after(() => watcher.close());
+  Object.assign(f.pr, { author: { login: 'justin' }, baseRefName: 'main', reviews: [], comments: [], statusCheckRollup: [], mergeable: 'MERGEABLE' });
+  await watcher.tick();
+  f.pr.mergeable = 'CONFLICTING';
+  f.pr.comments = [{ id: 'C1', author: { login: 'teammate' }, body: 'Rename this?' }];
+  context.mock.timers.tick(300000); await watcher.tick();
+  assert.equal(sent.length, 1);
+  assert.doesNotMatch(sent[0], /merge conflict|For the conflict/);
+  f.pr.headRefOid = 'def';
+  live = 'CONFLICTING';
+  context.mock.timers.tick(300000); await watcher.tick();
+  assert.equal(sent.length, 2);
+  assert.match(sent[1], /- merge conflict with main/);
+});
+
 test('PRs tracked before feedback routing start from a baseline instead of replaying old comments', async (context) => {
   context.mock.timers.enable({ apis: ['Date'] });
   const f = fixture();

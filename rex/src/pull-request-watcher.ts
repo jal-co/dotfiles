@@ -347,7 +347,16 @@ export class PullRequestWatcher {
       { triggerTurn: false });
       seen.push(merge);
     }
-    const fresh = items.filter((item) => !seen.includes(item.key));
+    let fresh = items.filter((item) => !seen.includes(item.key));
+    // The owner often resolves a conflict between the sweep's read and delivery, so the ping would be stale.
+    if (fresh.some((item) => item.key.startsWith('conflict:'))) {
+      const now = await this.query(['pr', 'view', row.url, '--json', 'mergeable'], row.checkout, this.controller.signal).catch(() => undefined);
+      if (this.closed) return;
+      if (now && now.mergeable !== 'CONFLICTING') {
+        pr = { ...pr, mergeable: now.mergeable };
+        fresh = fresh.filter((item) => !item.key.startsWith('conflict:'));
+      }
+    }
     if (!fresh.length) return keep(seen);
     const outcome = await this.deliver(row, feedbackMessage(row, pr, fresh));
     if (this.closed) return;
