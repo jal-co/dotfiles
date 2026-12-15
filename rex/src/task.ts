@@ -78,6 +78,7 @@ export default async function rexTask(pi: ExtensionAPI) {
     if (kind) emit('blocked', blocked ? 'Needs coordinator help' : waiting, kind);
     else emit(running ? 'working' : 'idle', running ? message : 'Ready');
   };
+  const offFollowUp = process.env.PI_SUBAGENT_ID ? registerFollowUpGuard(pi) : () => {};
   const unsubscribe = [
     pi.on('session_start', (_event, ctx) => {
       if (process.env.PI_SUBAGENT_ID) {
@@ -149,13 +150,13 @@ export default async function rexTask(pi: ExtensionAPI) {
     }
     enabled = false;
     unsubscribe.forEach((off) => off());
+    offFollowUp();
     if (globalThis.rexNativeStatusCleanup === close) globalThis.rexNativeStatusCleanup = undefined;
   };
   globalThis.rexNativeStatusCleanup = close;
   if (process.env.PI_SUBAGENT_ID) {
     registerSibling(pi, process.env.PI_SUBAGENT_ID);
     registerTeardown(pi, process.env.PI_SUBAGENT_ID);
-    registerFollowUpGuard(pi);
     pi.on('before_agent_start', (event) => {
       if (event.systemPromptOptions?.sections) event.systemPromptOptions.sections.rex_task = TASK_RULES;
       // Checked every turn, because the coordinator can add a running task's fix to a goal.

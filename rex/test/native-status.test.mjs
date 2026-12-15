@@ -220,8 +220,11 @@ test('non-Rex sessions do not register native status', async (context) => {
 
 test('managed tasks cannot rename the shared repository session but may name their tab', async (context) => {
   const toolCall = async (f, command) => {
-    const [handler] = f.handlers.get('tool_call');
-    return handler({ toolName: 'bash', input: { command } }, f.ctx);
+    for (const handler of f.handlers.get('tool_call')) {
+      const result = await handler({ toolName: 'bash', input: { command } }, f.ctx);
+      if (result) return result;
+    }
+    return undefined;
   };
   const managed = await fixture(context, true);
   for (const command of ['rex session rename "$REX_SESSION" fix-login', 'cd x && rex --autostart=false session rename $REX_SESSION y', "rex api call session.set_label '{}'"]) {
