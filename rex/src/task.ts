@@ -5,7 +5,7 @@ import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { readModules } from './module-config.ts';
 import { registerSibling } from './sibling.ts';
 import { registerTeardown } from './teardown.ts';
-import { questionProblems, TASK_RULES } from './goals.ts';
+import { goalSessionFor, questionProblems, TASK_RULES } from './goals.ts';
 import { logFriction, recordOpenedPr, updateWork } from './work.ts';
 import { processBirth, processCommand, writeAgentIdentity } from './tasks.ts';
 
@@ -156,6 +156,9 @@ export default async function rexTask(pi: ExtensionAPI) {
     registerTeardown(pi, process.env.PI_SUBAGENT_ID);
     pi.on('before_agent_start', (event) => {
       if (event.systemPromptOptions?.sections) event.systemPromptOptions.sections.rex_task = TASK_RULES;
+      // Checked every turn, because the coordinator can add a running task's fix to a goal.
+      const active = pi.getActiveTools().filter((name) => name !== 'rex_sibling');
+      pi.setActiveTools(goalSessionFor(process.env.PI_SUBAGENT_NAME ?? '') ? [...active, 'rex_sibling'] : active);
     });
   }
 }

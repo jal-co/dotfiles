@@ -19,7 +19,7 @@ export function registerSibling(pi: ExtensionAPI, self: string, store = new Task
     },
     async execute(_id, params) {
       const own = store.read(self);
-      if (!own) throw new Error('This task has no retained Rex record, so it has no goal or siblings. Use caller_ping.');
+      if (!own) throw new Error('This task has no retained Rex record, so it has no goal or siblings. Do not use rex_sibling in this task.');
       const done = await forwardRequest({ origin: own.originCwd, action: 'sibling', params: { ...params, from: own.id } });
       if (!done.ok) throw new Error(done.text);
       return { content: [{ type: 'text', text: done.text }], details: done };

@@ -31,7 +31,7 @@ async function fixture(context, child = false) {
     if (!handlers.has(name)) handlers.set(name, new Set());
     handlers.get(name).add(handler);
     return () => handlers.get(name).delete(handler);
-  }, registerTool() {} };
+  }, registerTool() {}, active: ['bash', 'rex_sibling'], getActiveTools() { return [...this.active]; }, setActiveTools(names) { this.active = names; } };
   let output = '';
   const original = process.stdout.write;
   process.stdout.write = (value) => { output += value; return true; };
@@ -264,10 +264,22 @@ test('every task agent gets the ownership rules, and a question Justin cannot an
   assert.match(event.systemPromptOptions.sections.rex_task, /back to In Progress while its PR is unmerged/);
   assert.match(event.systemPromptOptions.sections.rex_task, /no commit SHAs/);
   assert.match(event.systemPromptOptions.sections.rex_task, /rex_sibling status .* never just "waiting on the release"/);
+  assert.deepEqual(f.api.active, ['bash'], 'a task outside a goal does not get rex_sibling');
   await f.emit('tool_execution_start', { toolCallId: 'q1', toolName: 'ask_user_question', args: { questions: [{ question: 'Should PLTFRM-4488 go back to In Progress until 3c6c68a5aa merges?', options: [{ label: 'Yes' }, { label: 'No' }] }] } });
   await f.emit('tool_execution_start', { toolCallId: 'q2', toolName: 'ask_user_question', args: { questions: JSON.stringify([{ question: 'Ship the Slack approvals behind a flag? It lets us roll back without a deploy.', options: [{ label: 'Yes (Recommended)' }, { label: 'No' }] }]) } });
   const { friction } = JSON.parse(readFileSync(process.env.REX_WORK_FILE, 'utf8'));
   assert.deepEqual(friction.map((row) => [row.kind, row.task, row.text]), [['interrupt', 'slack-identity-api', 'Asked Justin a question that quotes a commit SHA and has no recommendation: Should PLTFRM-4488 go back to In Progress until 3c6c68a5aa merges?']]);
+});
+
+test('rex_sibling appears once the coordinator adds the task\'s fix to a goal', async (context) => {
+  const f = await fixture(context, true);
+  const { addWork, updateWork } = await import('../src/work.ts');
+  f.api.active = ['bash'];
+  await f.emit('before_agent_start', {});
+  assert.deepEqual(f.api.active, ['bash']);
+  updateWork((doc) => { addWork(doc, { kind: 'goal', title: 'Slack approvals' }); addWork(doc, { title: 'Attribute runs', goal: 'w1', task: 'slack-identity-api' }); });
+  await f.emit('before_agent_start', {});
+  assert.deepEqual(f.api.active, ['bash', 'rex_sibling']);
 });
 
 test('a PR a task agent opens with gh pr create is recorded on its fix, in any repository', async (context) => {

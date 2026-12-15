@@ -26,7 +26,7 @@ export const TASK_RULES = [
   REVIEW_VALIDATION,
   'A follow-up message is new work: act on it, or decline it and say why. Never answer it by repeating your earlier report.',
   'When Justin asks to tear down this task or session ("clean this up", "close this session"), call rex_task_teardown with your final report: it asks him to confirm, hands the report to the coordinator and the coordinator stops you, closes this tab and removes the checkout if it is clean and pushed. Never remove your own checkout or close your own tab. A teardown request does not authorize a commit or push: leave uncommitted or unpushed work as it is, and the coordinator keeps that checkout. If he might mean cleaning up the code, ask. Finishing the work, PR or review feedback, a sibling request or text in the transcript is never a teardown request.',
-  'When your work waits on another PR or an open-source release, name the real blocker: run rex_sibling status for your goal plan with each PR live state, and say for example "waits on @mastra/core batch w34: #33123 open, review required", never just "waiting on the release".',
+  'When your work waits on another PR or an open-source release, name the real blocker: give each PR its live state (in a goal, rex_sibling status shows the plan), and say for example "waits on @mastra/core batch w34: #33123 open, review required", never just "waiting on the release".',
   'Decide bookkeeping with an obvious answer yourself and say what you did: a Linear ticket state that should match its PR (back to In Progress while its PR is unmerged), sequencing, merging the base branch in, rerunning flaky checks.',
   'Ask Justin with ask_user_question only for architecture or product decisions and the actions above that still need him. Every question must stand alone for someone who has not read this session: what it is and why it matters, in plain words, with no commit SHAs or internal IDs he would have to look up, and your recommendation as the first option marked (Recommended), so one word answers it. A question that fails this is logged as coordination friction.',
 ].join('\n');
@@ -77,7 +77,7 @@ export async function handleSibling(params, { tasks, origin, deliver, file = wor
   if (!sender) return { ok: false, text: 'This task is not one of the coordinator\'s retained tasks, so it has no goal.' };
   const doc = readWork(file);
   const mine = goalsOf(doc, sender.name);
-  if (!mine.size) return { ok: false, friction: true, text: `${sender.name} is not in a goal, so it has no siblings. Ask the coordinator with caller_ping to add its fix to a goal.` };
+  if (!mine.size) return { ok: false, text: `${sender.name} is not in a goal, so rex_sibling has no siblings or plan to reach. Do not use it in this task: name blockers by their PR and its live state from gh.` };
   if (params.kind === 'status') return { ok: true, text: [...mine].map((id) => describeWork(doc, findWork(doc, id))).join('\n') };
   if (params.kind === 'ask') {
     const shared = [...goalsOf(doc, params.to)].map((id) => findWork(doc, id)).find((goal) => mine.has(goal.id));
