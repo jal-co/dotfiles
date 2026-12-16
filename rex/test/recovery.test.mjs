@@ -441,7 +441,8 @@ test('a crashed task whose tab was closed resumes in a new tab in its repository
 
 test('resume refuses live, unverifiable, supervised, stopped and unreachable tasks', async () => {
   const cases = {
-    alive: [(f) => {}, /still running/],
+    alive: [() => {}, /Nothing was resumed\. fixture \(logical-a\): its agent process is alive in its tab .* not attached/],
+    attached: [(f) => { f.recovery.recovered.add('run-a'); }, /still running .*use subagent_send/],
     unknown: [(f) => { f.recovery.birth = () => { throw new Error('ps failed'); }; }, /liveness cannot be established/],
     supervised: [(f) => { f.recovery.birth = () => null; f.recovery.running = () => new Map([['run-a', {}]]); }, /still supervised/],
     stopped: [(f) => { f.recovery.birth = () => null; f.store.write({ ...f.record, stopConfirmed: true }); }, /was stopped/],
@@ -513,7 +514,7 @@ test('a stashed task resumes its saved session in a reopened tab and takes its c
 
 test('a stashed task never resumes beside a live process, another writer, a removed checkout or a full cap', async () => {
   const cases = {
-    alive: [(f) => { f.recovery.birth = (pid) => pid === 222 ? 'agent' : pid === 333 ? 'new' : null; }, /still running/],
+    alive: [(f) => { f.recovery.birth = (pid) => pid === 222 ? 'agent' : pid === 333 ? 'new' : null; }, /Nothing was resumed\..*alive in its tab/],
     unknown: [(f) => { f.recovery.birth = () => { throw new Error('ps failed'); }; }, /liveness cannot be established/],
     removed: [(f) => { f.checkout.removed = true; }, /no longer has its checkout/],
     leased: [(f) => { f.checkout.lease = { pid: 333, birth: 'new', runId: 'other-run' }; }, /Another task holds/],
@@ -650,4 +651,72 @@ test('capturing a resumed session without a worktree binding records the checkou
   f.recovery.capture();
   assert.equal(f.store.read('run-b').worktree, '/w/launched', 'a launch binding still wins');
   f.recovery.close();
+});
+
+test('an unattached task reports one state per process probe, with its next step', () => {
+  const states = {
+    attached: [(f) => { f.recovery.recovered.add('run-a'); f.record.owner = f.recovery.owner; }, 'alive', 'send', /attached to this coordinator/],
+    exited: [(f) => { f.recovery.birth = (pid) => (pid === 333 ? 'new' : null); }, 'crashed', 'resume', /has exited \(Process 222 is absent\)\. Next: resume it with subagent_resume/],
+    unknown: [(f) => { f.recovery.birth = () => { throw new Error('ps failed'); }; }, 'unknown', 'wait', /liveness cannot be established .*ps failed.*do not resume, stop or replace it/],
+    tabless: [(f) => { f.recovery.provider.windowOf = () => undefined; }, 'alive', 'stop', /alive .* but its tab is gone.*Next: stash it with rex_task_stash/],
+    inTab: [(f) => { f.recovery.provider.windowOf = () => 'window:1'; }, 'alive', 'wait', /alive in its tab .*not attached.*wait for it to finish/],
+  };
+  for (const [name, [arrange, state, next, text]] of Object.entries(states)) {
+    const f = fixture();
+    arrange(f);
+    const reach = f.recovery.reach(f.record);
+    assert.equal(reach.state, state, name);
+    assert.equal(reach.next, next, name);
+    assert.equal(reach.attached, name === 'attached', name);
+    assert.match(reach.text, /^fixture \(logical-a\): /, name);
+    assert.match(reach.text, text, name);
+  }
+});
+
+test('send and stop to an unattached live task refuse with its state and next step', () => {
+  const f = fixture();
+  f.recovery.provider.windowOf = () => undefined;
+  assert.throws(() => f.recovery.control('subagent_send', { name: 'fixture', message: 'hi' }), /not safely attached; nothing was sent\. fixture \(logical-a\): its agent process is alive .*tab is gone/);
+  assert.deepEqual(f.inbox, []);
+});
+
+test('a crash report for an agent whose tab vanished but whose process lives says so instead', () => {
+  const f = fixture();
+  const crash = { customType: 'subagent_result', content: 'Persistent specialist crashed. Resume it.\n\nFacts: x', details: { error: 'persistent-crash', facts: { logicalId: 'logical-a' } } };
+  const told = f.recovery.crashReport(crash);
+  assert.match(told.content, /^fixture \(logical-a\) did not crash: its tab is gone but its agent process is alive .*Next: stash it with rex_task_stash.*\n\nFacts: x$/s);
+  assert.equal(told.details.error, 'persistent-tab-lost');
+  f.recovery.birth = (pid) => (pid === 333 ? 'new' : null);
+  assert.equal(f.recovery.crashReport(crash), crash, 'a real crash is reported as sent');
+});
+
+test('stop ends a verified agent whose tab is gone and retires it only after its exit is confirmed', async () => {
+  const f = fixture();
+  f.record.identity.command = 'pi --session child'; f.store.write(f.record);
+  f.recovery.provider.windowOf = () => undefined;
+  f.recovery.command = () => 'pi --session child';
+  const signals = [];
+  const result = await f.recovery.stopOrphan({ name: 'fixture' }, { pause: 1, signal: (pid, name) => { signals.push([pid, name]); f.recovery.birth = (p) => (p === 333 ? 'new' : null); } });
+  assert.deepEqual(signals, [[222, 'SIGTERM']]);
+  assert.equal(result.status, 'retired');
+  assert.equal(f.store.read('run-a').stopConfirmed, true);
+});
+
+test('stop refuses, and never reports stopped, while a tabless agent stays alive or cannot be confirmed as the agent', async () => {
+  const alive = fixture();
+  alive.record.identity.command = 'pi --session child'; alive.store.write(alive.record);
+  alive.recovery.provider.windowOf = () => undefined;
+  alive.recovery.command = () => 'pi --session child';
+  const signals = [];
+  await assert.rejects(alive.recovery.stopOrphan({ name: 'fixture' }, { wait: 5, pause: 1, signal: (pid) => signals.push(pid) }), /still running .*after SIGTERM, so it was not stopped or retired/);
+  assert.deepEqual(signals, [222]);
+  assert.equal(alive.store.read('run-a').stopConfirmed, undefined);
+
+  const unverified = fixture();
+  unverified.recovery.provider.windowOf = () => undefined;
+  await assert.rejects(unverified.recovery.stopOrphan({ name: 'fixture' }, { signal: () => assert.fail('signalled') }), /no command line was recorded .*Nothing was stopped/);
+
+  const inTab = fixture();
+  inTab.recovery.provider.windowOf = () => 'window:1';
+  assert.equal(await inTab.recovery.stopOrphan({ name: 'fixture' }, { signal: () => assert.fail('signalled') }), undefined, 'a live agent in its tab is left to the graceful path');
 });

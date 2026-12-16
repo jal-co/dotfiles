@@ -24,7 +24,7 @@ import { listTeardowns, quietDuringTeardown, receiveTeardown, runTeardown, teard
 import { registerWork } from './work-tool.ts';
 import { goalSessionFor, handleSibling, liveTask, sendOutcome } from './goals.ts';
 import { logFriction, updateWork } from './work.ts';
-import { BUSY, flushFollowUps, pendingFollowUps, queueFollowUp } from './outbox.ts';
+import { BUSY, flushFollowUps, holdFollowUp, pendingFollowUps, queueFollowUp } from './outbox.ts';
 import { reviveOwner } from './revive.ts';
 import rexTask from './task.ts';
 import { claimRemoteEvents, finishRemoteEvent, forwardOrSend, linkStatus, loadHosts, remoteEventText, remoteSnapshot, routineResult, selfName, workerConnected } from './hosts.ts';
@@ -71,8 +71,16 @@ export default async function rexAgents(pi: ExtensionAPI) {
         pi.sendMessage({ customType: 'rex_pr_revived', display: true, content: `New feedback on ${row.url}: ${revived.text}.` }, { triggerTurn: false });
         return 'sent';
       }
-      noteFriction('stale', row.name, `PR feedback on ${row.url} had no running agent, and ${revived.text}`);
-      return 'gone';
+      // Held for when the owner is back, and reported once per outage rather than once per review or check.
+      if (holdFollowUp(row.name, message)) {
+        const owner = liveTask(new TaskStore().list(), ctx.cwd, row.name);
+        const state = owner && recovery ? ` ${recovery.reach(owner).text}` : '';
+        noteFriction('stale', row.name, `PR feedback on ${row.url} had no running agent, and ${revived.text}`);
+        pi.sendMessage({ customType: 'rex_pr_feedback', display: true,
+          content: `Feedback on ${row.url} is held for ${row.name} until its agent is back, because ${revived.text}.${state} Tell Justin in one line.` },
+        { triggerTurn: true, deliverAs: 'followUp' });
+      }
+      return 'sent';
     },
   });
   // Delivers a message to a task's agent without a model turn, wherever its coordinator runs.
@@ -156,13 +164,13 @@ export default async function rexAgents(pi: ExtensionAPI) {
   });
   pi.registerTool({
     name: 'rex_task_probe', label: 'Task liveness',
-    description: 'Check whether retained Rex task agents are alive by comparing each recorded PID\'s start time and command line with the process now holding it. A missing process or any mismatch is reported as crashed; unreadable evidence is unknown. Use this instead of ps or kill -0 on a recorded PID before concluding an agent died.',
+    description: 'Check whether retained Rex task agents are alive by comparing each recorded PID\'s start time and command line with the process now holding it. A missing process or any mismatch is reported as crashed; unreadable evidence is unknown. Each task also says whether it is attached to this coordinator and its next step (send, resume, stop or wait), with the reason in text. Use this instead of ps or kill -0 on a recorded PID before concluding an agent died.',
     parameters: Type.Object({ id: Type.Optional(Type.String()), name: Type.Optional(Type.String()) }),
     async execute(_id, params) {
       if (!recovery) throw new Error('Rex task recovery is disabled; liveness evidence is unavailable.');
       const rows = recovery.store.list().filter((row) => row.originCwd === recovery.originCwd && !row.stopConfirmed
         && (params.id ? row.id === params.id || row.logicalId === params.id : !params.name || row.name === params.name))
-        .map((row) => ({ id: row.id, name: row.name, pid: row.identity?.pid, ...recovery.probe({ ...row }) }));
+        .map((row) => ({ id: row.id, name: row.name, pid: row.identity?.pid, ...recovery.reach(row) }));
       return { content: [{ type: 'text', text: JSON.stringify(rows) }], details: { tasks: rows } };
     },
   });
@@ -438,6 +446,7 @@ export default async function rexAgents(pi: ExtensionAPI) {
     ...pi,
     sendMessage(message, options) {
       worktrees.release(message);
+      try { message = recovery?.crashReport(message) ?? message; } catch (error) { reportModuleError(error); }
       try { recovery?.message(message); } catch (error) { reportModuleError(error); }
       if (quietDuringTeardown(message)) deliver({ ...message, display: false }, { ...options, triggerTurn: false });
       else deliver(routineResult(message) ? { ...message, display: false } : message, options);
@@ -522,6 +531,8 @@ export default async function rexAgents(pi: ExtensionAPI) {
             }
             const retired = recovery?.retire(params);
             if (retired) return { content: [{ type: 'text', text: `Task "${retired.name}" retired. ${retired.reason}. Its capacity is free; logs and checkout are retained.` }], details: retired };
+            const ended = await recovery?.stopOrphan(params);
+            if (ended) return { content: [{ type: 'text', text: `Task "${ended.name}" stopped: its tab was gone, so Rex ended its verified agent process. ${ended.reason}. Its capacity is free; logs and checkout are retained.` }], details: ended };
           }
           if (tool.name === 'subagent_send') {
             const crashed = recovery?.crashed(params);
@@ -605,6 +616,7 @@ export default async function rexAgents(pi: ExtensionAPI) {
       tasks: new TaskStore().list(), origin: ctx.cwd, held,
       // Only the coordinator that runs the agent delivers, and only while it is between tasks.
       ready: (task) => !recovery?.elsewhere({ id: task.id }) && ['done', 'idle'].includes(task.state) && !task.queued && !task.stashed,
+      blocked: (task) => (recovery && !task.stashed && !recovery.elsewhere({ id: task.id }) && !recovery.attachedHere(task) ? recovery.reach(task).text : undefined),
       send: async (task, message) => {
         try {
           const result = await callTool('subagent_send', { id: task.logicalId ?? task.id, message, queue: false }, ctx);
@@ -613,10 +625,11 @@ export default async function rexAgents(pi: ExtensionAPI) {
           return { ok: false, text: String(error?.message ?? error) };
         }
       },
-      report: (name, text, messages) => {
-        noteFriction('stale', name, `Queued follow-ups could not be delivered: ${text}`);
+      report: (task, text, entries) => {
+        const ids = entries.map((entry) => entry.id).join(', ');
+        noteFriction('stale', task.name, `Queued follow-ups ${ids} for task ${task.logicalId ?? task.id} could not be delivered: ${text}`);
         pi.sendMessage({ customType: 'rex_followup_failed', display: true,
-          content: `${messages.length} queued follow-up${messages.length === 1 ? '' : 's'} for ${name} could not be delivered (${text}). Its agent no longer takes follow-ups. The messages were:\n${messages.map((message) => `- ${message}`).join('\n')}\nTell Justin in one line and suggest resuming it.` },
+          content: `${entries.length} queued follow-up${entries.length === 1 ? '' : 's'} for ${task.name} (task ${task.logicalId ?? task.id}) could not be delivered and stay queued for it: ${ids}. Why: ${text}\nThe messages:\n${entries.map((entry) => `- ${entry.id}: ${entry.message}`).join('\n')}\nTell Justin in one line.` },
         { triggerTurn: true, deliverAs: 'followUp' });
       },
     })).catch(reportModuleError).finally(() => { flushing = false; });

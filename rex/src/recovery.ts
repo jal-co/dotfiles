@@ -432,6 +432,56 @@ export class RexRecovery {
       return { state: 'unknown', reason: String(error) };
     }
   }
+  tabGone(record) {
+    try { return this.provider.windowOf(record.surface) === undefined; } catch { return false; }
+  }
+  attachedHere(record) {
+    return this.running().has(record.id) || (this.recovered.has(record.id) && this.owned(record));
+  }
+  // The one answer to "can this task be reached, and what now?", from the process probe rather than from tab or host state.
+  reach(record) {
+    const label = `${record.name} (${record.logicalId ?? record.id})`;
+    const evidence = this.exitEvidence({ ...record });
+    const attached = this.attachedHere(record);
+    const result = (next, text) => ({ state: evidence.state, reason: evidence.reason, attached, next, text: `${label}: ${text}` });
+    if (evidence.state === 'crashed') return result('resume', `its agent process has exited (${evidence.reason}). Next: resume it with subagent_resume and session ${record.sessionFile}, or retire it with subagent_stop.`);
+    if (attached) return result('send', 'attached to this coordinator. Next: send it follow-ups with subagent_send.');
+    if (evidence.state === 'unknown') return result('wait', `not attached, and its liveness cannot be established (${evidence.reason}). Next: wait and probe again with rex_task_probe; do not resume, stop or replace it.`);
+    if (this.tabGone(record)) return result('stop', `its agent process is alive (${evidence.reason}) but its tab is gone, so nothing can reach it. Next: ${this.endHint(record)} Do not launch a replacement.`);
+    return result('wait', `its agent process is alive in its tab (${evidence.reason}) but not attached to this coordinator, so it cannot take follow-ups from here; Justin can still work with it in that tab. Next: wait for it to finish there; once it exits, resume or retire it. Do not launch a replacement.`);
+  }
+  // The host reports a crash when a task's tab disappears, even when the agent process outlived it.
+  crashReport(message) {
+    const id = message.details?.error === 'persistent-crash' && message.details.facts?.logicalId;
+    const record = id && this.store.list().find((row) => row.originCwd === this.originCwd && row.logicalId === id && !row.stopConfirmed);
+    if (!record) return message;
+    const probe = this.probe({ ...record });
+    if (probe.state !== 'alive') return message;
+    const facts = message.content.split('\n\n').slice(1).join('\n\n');
+    const keep = `${this.endHint(record)} Do not resume or replace it while it runs.`;
+    return { ...message, details: { ...message.details, error: 'persistent-tab-lost' },
+      content: `${record.name} (${record.logicalId}) did not crash: its tab is gone but its agent process is alive (${probe.reason}), so nothing can reach it. Next: ${keep}${facts ? `\n\n${facts}` : ''}` };
+  }
+  endHint(record) {
+    return `stash it with rex_task_stash to end the verified agent process and keep it resumable from session ${record.sessionFile}, or retire it with subagent_stop.`;
+  }
+  // A verified agent whose tab is gone cannot hear a graceful stop, so it is ended by signal, then retired once its exit is confirmed.
+  async stopOrphan(params, { signal = process.kill, wait = 10_000, pause = 250 } = {}) {
+    const record = this.resolve(params);
+    if (!record || this.recovered.has(record.id) || this.otherOwner(record)) return undefined;
+    const current = { ...record };
+    const probe = this.probe(current);
+    if (probe.state !== 'alive' || !this.tabGone(record)) return undefined;
+    const { identity } = current;
+    if (!identity.command) throw new Error(`${record.name}: its tab is gone and process ${identity.pid} is alive, but no command line was recorded for the agent, so Rex cannot confirm the process is it. Nothing was stopped.`);
+    signal(identity.pid, 'SIGTERM');
+    const deadline = Date.now() + wait;
+    while (probeProcess(identity, { birth: this.birth, command: this.command }).state === 'alive') {
+      if (Date.now() > deadline) throw new Error(`${record.name}: its agent process ${identity.pid} is still running ${Math.round(wait / 1000)}s after SIGTERM, so it was not stopped or retired. Probe it again with rex_task_probe.`);
+      await new Promise((resolve) => setTimeout(resolve, pause));
+    }
+    return this.retire({ id: record.id });
+  }
   retire(params) {
     const record = this.resolve(params, true);
     if (!record) return undefined;
@@ -647,8 +697,8 @@ export class RexRecovery {
     if (!this.flags.recovery) throw new Error('Recovery is disabled; retained task sessions cannot be resumed');
     if (this.running().has(record.id)) throw new Error(`Task "${record.name}" is still supervised by this coordinator; wait for its result before resuming`);
     const probe = this.exitEvidence({ ...record });
-    if (probe.state === 'alive') throw new Error(`Task "${record.name}" is still running (${probe.reason}); use subagent_send instead of resuming it`);
-    if (probe.state === 'unknown') throw new Error(`Task "${record.name}" liveness cannot be established (${probe.reason}); nothing was resumed`);
+    if (probe.state === 'alive' && this.recovered.has(record.id)) throw new Error(`Task "${record.name}" is still running (${probe.reason}); use subagent_send instead of resuming it`);
+    if (probe.state !== 'crashed') throw new Error(`Nothing was resumed. ${this.reach(record).text}`);
     if (record.stopConfirmed && !record.stashed) throw new Error(`Task "${record.name}" was stopped and its tab closed; launch a new task instead`);
     const other = this.otherOwner(record);
     if (other) throw new Error(`${other}; nothing was resumed. Justin can close that coordinator and move its tasks here with /rex-takeover.`);
@@ -738,7 +788,7 @@ export class RexRecovery {
     if (!this.flags.recovery || !this.recovered.has(record.id)) {
       const crashed = this.crashed({ id: record.id });
       if (crashed) throw crashed;
-      throw new Error('This task is not safely attached. Do not launch a replacement; inspect its retained Rex session.');
+      throw new Error(`This task is not safely attached; nothing was ${name === 'subagent_send' ? 'sent' : 'changed'}. ${this.reach(record).text}`);
     }
     return this.store.exclusive(record.id, () => {
       const current = this.store.read(record.id);
