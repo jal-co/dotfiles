@@ -13,3 +13,12 @@ test('coordinator replies give one-line status, one recommended question and no 
     assert.match(text, /side threads? he did not ask about/);
   }
 });
+
+test('coordinator states a pending decision and a task status once', () => {
+  for (const text of [coordinatorInstructions, agents]) {
+    assert.match(text, /State a pending decision once/);
+    assert.match(text, /still waiting on X" only when he asks/);
+    assert.match(text, /ready or done status without new evidence/);
+    assert.match(text, /Relay a routine task result once|relay a routine task result once/);
+  }
+});

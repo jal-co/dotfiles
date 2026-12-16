@@ -27,7 +27,7 @@ import { logFriction, updateWork } from './work.ts';
 import { BUSY, flushFollowUps, holdFollowUp, pendingFollowUps, queueFollowUp } from './outbox.ts';
 import { reviveOwner } from './revive.ts';
 import rexTask from './task.ts';
-import { claimRemoteEvents, finishRemoteEvent, forwardOrSend, linkStatus, loadHosts, remoteEventText, remoteSnapshot, routineResult, selfName, workerConnected } from './hosts.ts';
+import { claimRemoteEvents, finishRemoteEvent, forwardOrSend, linkStatus, loadHosts, remoteEventText, remoteSnapshot, repeatedResult, routineResult, selfName, workerConnected } from './hosts.ts';
 
 export default async function rexAgents(pi: ExtensionAPI) {
   if (process.env.PI_SUBAGENT_ID) return;
@@ -442,12 +442,14 @@ export default async function rexAgents(pi: ExtensionAPI) {
     deliveredFacts = content;
     return { message: { customType: 'rex_task_facts', content, display: false } };
   });
+  const deliveredResults = new Map<string, string>();
   const guarded: ExtensionAPI = {
     ...pi,
     sendMessage(message, options) {
       worktrees.release(message);
       try { message = recovery?.crashReport(message) ?? message; } catch (error) { reportModuleError(error); }
       try { recovery?.message(message); } catch (error) { reportModuleError(error); }
+      if (repeatedResult(deliveredResults, message)) return;
       if (quietDuringTeardown(message)) deliver({ ...message, display: false }, { ...options, triggerTurn: false });
       else deliver(routineResult(message) ? { ...message, display: false } : message, options);
     },

@@ -138,6 +138,16 @@ export const routineResult = (message) => {
   return message.customType === 'subagent_result' && !details.error && !details.errorMessage && !details.exitCode && !details.cancellation;
 };
 
+// The same routine report for the same task again would only make the coordinator restate it to Justin.
+export function repeatedResult(seen: Map<string, string>, message) {
+  const name = message.details?.name;
+  if (!name || !routineResult(message)) return false;
+  const text = message.details.resultContent ?? message.content;
+  if (seen.get(name) === text) return true;
+  seen.set(name, text);
+  return false;
+}
+
 export function forwardOrSend(send, message, options, { connected = workerConnected(), root = outboxRoot() } = {}) {
   if (!connected) return send(message, options);
   writeOutboxEvent(message, { root });

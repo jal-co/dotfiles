@@ -124,6 +124,22 @@ test('a task report that finished cleanly is hidden from chat; failures, crashes
   assert.equal(JSON.parse(readFileSync(join(env.REX_LINK_ROOT, 'outbox', file), 'utf8')).quiet, true, 'the primary keeps it out of chat too');
 });
 
+test('a routine report repeated for the same task with the same text is dropped; new text, other tasks and failures pass', async (context) => {
+  environment(context);
+  const { repeatedResult } = await import('../src/hosts.ts');
+  const seen = new Map();
+  const done = (name, content, details = {}) => ({ customType: 'subagent_result', content, details: { name, ...details } });
+  assert.equal(repeatedResult(seen, done('fix', 'PR ready')), false);
+  assert.equal(repeatedResult(seen, done('fix', 'PR ready')), true);
+  assert.equal(repeatedResult(seen, done('other', 'PR ready')), false);
+  assert.equal(repeatedResult(seen, done('fix', 'PR merged')), false);
+  assert.equal(repeatedResult(seen, done('fix', 'PR ready')), false, 'a changed state is news again');
+  assert.equal(repeatedResult(seen, done('fix', 'failed', { exitCode: 1 })), false);
+  assert.equal(repeatedResult(seen, done('fix', 'failed', { exitCode: 1 })), false, 'failures are never dropped');
+  assert.equal(repeatedResult(seen, { customType: 'subagent_ping', content: 'help', details: { name: 'fix' } }), false);
+  assert.equal(repeatedResult(seen, { customType: 'subagent_ping', content: 'help', details: { name: 'fix' } }), false);
+});
+
 test('the primary coordinator delivers forwarded events once, names their machine and lists remote tasks', async (context) => {
   const env = environment(context);
   const agent = join((await import('node:os')).homedir(), '.pi/agent');
