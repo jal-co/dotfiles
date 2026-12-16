@@ -31,8 +31,12 @@ HEX_FILES = {
     "hex/hex.config.ts": HOME + "/.config/hex/hex.config.ts",
     "hex/punct-prefix.txt": HOME + "/.config/hex/punct-prefix.txt",
     "hex/punct-prompt.txt": HOME + "/.config/hex/punct-prompt.txt",
+    "hex/punct-filler-prefix.txt": HOME + "/.config/hex/punct-filler-prefix.txt",
+    "hex/punct-filler-prompt.txt": HOME + "/.config/hex/punct-filler-prompt.txt",
     "hex/hex-punct": HOME + "/.local/bin/hex-punct",
+    "hex/hex-punct-filler": HOME + "/.local/bin/hex-punct-filler",
 }
+HEX_SCRIPTS = {"hex/hex-punct", "hex/hex-punct-filler"}
 TINYCAST = "com.abueammar.tinycast"
 # Device, machine, iCloud account and window state, not preferences.
 HEX_SKIP = {"microphone", "transcription_recents"}
@@ -149,7 +153,7 @@ def backup(dry_run):
         state = "new" if old is None else "same" if old == data else "changed"
         print("%-8s %s (%d bytes)" % (state, snap, len(data)))
         if not dry_run and state != "same":
-            write_atomic(target, data, 0o755 if snap == "hex/hex-punct" else 0o644)
+            write_atomic(target, data, 0o755 if snap in HEX_SCRIPTS else 0o644)
     vocab = json.loads(files["hex/vocabulary.json"])
     print("hex: %d settings, %d vocabulary entries" % (len(json.loads(files["hex/settings.apply.json"])), len(vocab)))
     if dropped:
@@ -218,7 +222,7 @@ def restore(apply):
         print("file differs: " + real.replace(HOME, "~"))
         if apply:
             stamp(real)
-            write_atomic(real, data, 0o755 if name == "hex/hex-punct" else 0o644)
+            write_atomic(real, data, 0o755 if name in HEX_SCRIPTS else 0o644)
 
     data = snap("tinycast/%s.plist" % TINYCAST)
     if data is not None:

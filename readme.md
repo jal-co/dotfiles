@@ -79,6 +79,16 @@ MCP servers live in `mcp.json`. Manage them with `pi mcp list`, `pi mcp login <s
 
 `capture-fetch` copies a Hex Annotate capture, or a legacy Scrawl bundle, from the Mac into `~/.cache/captures` on another host. `mac-prefs backup` snapshots Hex and Tinycast preferences, including Hex's vocabulary, into `~/dotfiles-private/config`, and `mac-prefs restore --apply` puts them back on a Mac.
 
+The Hex snapshot includes `hex.config.ts`, which restore writes to `~/.config/hex`, and its local cleanup scripts `hex-punct` and `hex-punct-filler`, which go in `~/.local/bin`. They need:
+
+- Hex, from the `hex` task in `mise.macos.toml`. It runs `hex.config.ts` in its own QuickJS engine, so the config needs no Node or npm packages. Approve the config in Hex's Output pane after a restore, because only then can it run the scripts.
+- macOS 26 with Apple Intelligence on, for the Foundation Models framework.
+- `~/.local/share/hex-punct/hex-punct-fm`, the compiled Foundation Models helper both scripts call. It is not in either repository, so copy it from an existing Mac.
+- The prompt files next to the config: `punct-prompt.txt` and `punct-prefix.txt` for `hex-punct`, and `punct-filler-prompt.txt` and `punct-filler-prefix.txt` for `hex-punct-filler`, used in Slack and email.
+- `/bin/bash`. No environment variables or API keys.
+
+The config also defines a `justin-voice` transformation that calls `~/.local/bin/claude` on Haiku. No dictation mode selects it.
+
 ### Local-only content
 
 A fresh clone does not include everything. These are gitignored and installed separately:
